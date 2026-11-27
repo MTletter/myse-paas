@@ -104,7 +104,8 @@ public class qtTOsoFutureTask implements FutureTask {
 
             // 4) 构建 SAP 转单报文并出站
             JSONObject sapPayload = build(quote, details, productNameMap, kunnr);
-            logger.info("MYSE-04 SAP报文: " + sapPayload.toJSONString());
+            logger.info("MYSE-04 SAP报文: " + other.xsy.myse.utils.ApiLog.summary(sapPayload));
+            logger.debug("MYSE-04 SAP报文: " + sapPayload.toJSONString());
 
             JSONObject piResponse = HttpUtil.post(PI_URL, sapPayload, API_TOKEN);
 

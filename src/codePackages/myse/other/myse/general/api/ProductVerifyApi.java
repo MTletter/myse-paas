@@ -25,7 +25,7 @@ import java.util.Set;
  * 产品批量校验：POST /rest/data/v2.0/scripts/api/general/product/verify
  * operateType=priceQuery（默认）：①不存在 → ②02渠道非选型 → ③价格货期黑白名单 → ④客户销售组织 → ⑤DChain。
  * operateType=quoteCreate（报价单）：①不存在 → ②报价单黑白名单 → ③客户销售组织 → ④DChain → ⑤Attr6(internetSales__c)。
- * operateType=orderCreate（订单）：①不存在 → ②仅02渠道 → ③订单黑白名单 → ④客户销售组织 → ⑤DChain。
+ * operateType=orderCreate（订单）：①不存在 → ②仅02渠道 → ③订单黑白名单 → ④客户销售组织 → ⑤DChain → ⑥Attr6(internetSales__c)。
  * operateType=specialPriceQuery（特价申请单）：仅校验产品是否存在，其余（渠道/黑白名单/客户销售组织/DChain/Attr6）全部跳过。
  */
 @RestApi(baseUrl = "/general")
@@ -214,8 +214,8 @@ public class ProductVerifyApi {
             return buildResult(item, false, getLockMessage(blocked), blocked, buildProductInfo(detail, scope, priceMap.get(pid)));
         }
 
-        // 报价单创建：Attr6(internetSales__c) 为空或 0 不允许下单
-        if ( isAttr6Blocked(scope)) {
+        // 报价和订单创建共用 Attr6 校验，价格货期查询跳过。
+        if ((quoteMode || orderMode) && isAttr6Blocked(scope)) {
             logger.info(TAG + " 拦截[Attr6不可mySE下单]: item=" + name + ", pid=" + pid
                     + ", scope=" + describeOrgs(scope));
             return buildResult(item, false, "订货号" + name + "不允许在mySE下单，请联系销售咨询。", "", buildProductInfo(detail, scope, priceMap.get(pid)));
@@ -618,7 +618,7 @@ public class ProductVerifyApi {
         return OP_PRICE;
     }
 
-    /** Attr6：internetSales__c 为空或 0 视为不可在 mySE 下单；X/1/Y 放行。 */
+    /** 适用销售组织中任一条 Attr6 为空或 0，或 DChain 为 TP，即拦截。 */
     private boolean isAttr6Blocked(List<JSONObject> orgs) {
         if (orgs == null || orgs.isEmpty()) return false;
         for (JSONObject org : orgs) {

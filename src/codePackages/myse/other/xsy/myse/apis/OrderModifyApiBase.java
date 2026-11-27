@@ -3,10 +3,10 @@ package other.xsy.myse.apis;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.http.RkhdHttpClient;
-import com.rkhd.platform.sdk.http.RkhdHttpData;
 import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
+import other.xsy.myse.utils.InternalXoql;
+import other.xsy.myse.utils.XoqlRecords;
 
 import java.util.List;
 
@@ -65,7 +65,7 @@ public abstract class OrderModifyApiBase {
                 item.put("ITEM_NUMBER", padItemNumber(nullSafe(d.get("posicion__c"))));               // 行号（补零到 6 位）
                 item.put("MODIFICATION_STATUS", MODIFICATION_STATUS_UPDATE);                          // 行修改状态 = U
                 item.put("REQUIREDDELIVERYDATE", formatDateSAP(toLong(d.get("requestedDeliveryDate__c")))); // 行期望发货日期
-                item.put("CUSTOMERID", nullSafe(padKunnr(d.getString("kunnr"))));                              // 客户代码（发货地址代码）
+                item.put("CUSTOMERID", nullSafe(padKunnr(d.getString("kunnr"))));                  // 客户代码（发货地址代码）
                 items.add(item);
             }
         }
@@ -82,15 +82,10 @@ public abstract class OrderModifyApiBase {
     protected JSONArray queryInternal(String xoql) {
         long t0 = System.currentTimeMillis();
         try {
-            RkhdHttpData httpData = RkhdHttpData.newBuilder()
-                    .callString("/rest/data/v2.0/query/xoql")
-                    .callType("POST")
-                    .formData("xoql", xoql)
-                    .build();
-            String respStr = RkhdHttpClient.instance().performRequest(httpData);
+            String respStr = InternalXoql.request(xoql);
             JSONArray recs = (respStr == null || respStr.trim().isEmpty())
                     ? null : extractRecords(JSON.parseObject(respStr));
-            logger.info(tag() + " SQL: " + abbreviate(xoql)
+            logger.debug(tag() + " SQL: " + abbreviate(xoql)
                     + " → 返回=" + (recs == null ? 0 : recs.size()) + " 行, 耗时=" + (System.currentTimeMillis() - t0) + "ms");
             return recs;
         } catch (Exception e) {
@@ -101,22 +96,7 @@ public abstract class OrderModifyApiBase {
 
     /** 从内部 XOQL 响应中提取 records 数组（兼容 records 与 data.records 两种结构）。 */
     protected static JSONArray extractRecords(JSONObject resp) {
-        if (resp == null) {
-            return null;
-        }
-        if (resp.containsKey("records")) {
-            Object r = resp.get("records");
-            if (r instanceof JSONArray) {
-                return (JSONArray) r;
-            }
-        }
-        if (resp.containsKey("data") && resp.get("data") instanceof JSONObject) {
-            Object r = resp.getJSONObject("data").get("records");
-            if (r instanceof JSONArray) {
-                return (JSONArray) r;
-            }
-        }
-        return null;
+        return XoqlRecords.arrays(resp);
     }
 
     // ===================== 日志 / 工具方法 =====================

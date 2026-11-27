@@ -48,40 +48,7 @@ public final class BatchOperateUtils {
     }
 
     public static int batchInsert(List<XObject> list, String label, List<String> errors, int batchSize) {
-        if (list == null || list.isEmpty()) {
-            return 0;
-        }
-        int success = 0;
-        for (Map.Entry<String, List<XObject>> en : groupByApiKey(list).entrySet()) {
-            List<XObject> group = en.getValue();
-            for (int i = 0; i < group.size(); i += batchSize) {
-                List<XObject> part = new ArrayList<>(group.subList(i, Math.min(i + batchSize, group.size())));
-                try {
-                    BatchOperateResult br = XObjectService.instance().insert(part, true, true);
-                    // ⚠️ 整批级错误：operateResults 可能为 null，只有 success/errorMessage 带信息
-                    if (br == null || !Boolean.TRUE.equals(br.getSuccess())) {
-                        addError(errors, "批量插入" + label + "[" + en.getKey() + "]整批失败: "
-                                + (br == null ? "无返回" : br.getErrorMessage()));
-                        continue;
-                    }
-                    List<OperateResult> ops = br.getOperateResults();
-                    if (ops != null) {
-                        for (OperateResult op : ops) {
-                            if (op != null && Boolean.TRUE.equals(op.getSuccess())) {
-                                success++;
-                            } else if (op != null) {
-                                addError(errors, "批量插入" + label + "[" + en.getKey() + "]失败: "
-                                        + op.getErrorMessage());
-                            }
-                        }
-                    }
-                } catch (Exception e) {
-                    addError(errors, "批量插入" + label + "[" + en.getKey() + "]异常: " + e.getMessage());
-                    logger.error("批量插入" + label + "[" + en.getKey() + "]异常", e);
-                }
-            }
-        }
-        return success;
+        return batchOperate(list, label, errors, batchSize, true);
     }
 
     /**
@@ -97,18 +64,27 @@ public final class BatchOperateUtils {
     }
 
     public static int batchDelete(List<XObject> stubs, String label, List<String> errors, int batchSize) {
-        if (stubs == null || stubs.isEmpty()) {
+        return batchOperate(stubs, label, errors, batchSize, false);
+    }
+
+    /** 保留分组顺序、SDK 参数及整批失败后继续下一批的规则。 */
+    private static int batchOperate(List<XObject> list, String label, List<String> errors,
+                                    int batchSize, boolean insert) {
+        String action = insert ? "插入" : "删除";
+        if (list == null || list.isEmpty()) {
             return 0;
         }
-        int deleted = 0;
-        for (Map.Entry<String, List<XObject>> en : groupByApiKey(stubs).entrySet()) {
+        int success = 0;
+        for (Map.Entry<String, List<XObject>> en : groupByApiKey(list).entrySet()) {
             List<XObject> group = en.getValue();
             for (int i = 0; i < group.size(); i += batchSize) {
                 List<XObject> part = new ArrayList<>(group.subList(i, Math.min(i + batchSize, group.size())));
                 try {
-                    BatchOperateResult br = XObjectService.instance().delete(part);
+                    BatchOperateResult br = insert ? XObjectService.instance().insert(part, true, true)
+                            : XObjectService.instance().delete(part);
+                    // ⚠️ 整批级错误：operateResults 可能为 null，只有 success/errorMessage 带信息
                     if (br == null || !Boolean.TRUE.equals(br.getSuccess())) {
-                        addError(errors, "批量删除" + label + "[" + en.getKey() + "]整批失败: "
+                        addError(errors, "批量" + action + label + "[" + en.getKey() + "]整批失败: "
                                 + (br == null ? "无返回" : br.getErrorMessage()));
                         continue;
                     }
@@ -116,20 +92,20 @@ public final class BatchOperateUtils {
                     if (ops != null) {
                         for (OperateResult op : ops) {
                             if (op != null && Boolean.TRUE.equals(op.getSuccess())) {
-                                deleted++;
+                                success++;
                             } else if (op != null) {
-                                addError(errors, "批量删除" + label + "[" + en.getKey() + "]失败: "
+                                addError(errors, "批量" + action + label + "[" + en.getKey() + "]失败: "
                                         + op.getErrorMessage());
                             }
                         }
                     }
                 } catch (Exception e) {
-                    addError(errors, "批量删除" + label + "[" + en.getKey() + "]异常: " + e.getMessage());
-                    logger.error("批量删除" + label + "[" + en.getKey() + "]异常", e);
+                    addError(errors, "批量" + action + label + "[" + en.getKey() + "]异常: " + e.getMessage());
+                    logger.error("批量" + action + label + "[" + en.getKey() + "]异常", e);
                 }
             }
         }
-        return deleted;
+        return success;
     }
 
     /**

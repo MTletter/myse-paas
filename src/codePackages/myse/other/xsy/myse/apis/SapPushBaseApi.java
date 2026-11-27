@@ -3,12 +3,15 @@ package other.xsy.myse.apis;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.rkhd.platform.sdk.data.model.MessageCenter__c;
+import com.rkhd.platform.sdk.data.model.SpecialOrderApplication__c;
+import com.rkhd.platform.sdk.model.OperateResult;
 import com.rkhd.platform.sdk.model.BatchOperateResult;
 import com.rkhd.platform.sdk.service.XObjectService;
 import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
 import com.rkhd.platform.sdk.model.QueryResult;
 import com.rkhd.platform.sdk.service.XoqlService;
+import other.xsy.myse.utils.XoqlRecords;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -61,34 +64,7 @@ public abstract class SapPushBaseApi {
 
     /** XOQL 响应里的 records（兼容 data.records 数组 / 对象、顶层 records 等多种形态） */
     protected JSONArray extractRecords(JSONObject resp) {
-        if (resp == null) {
-            return null;
-        }
-        Object data = resp.get("data");
-        if (data instanceof JSONArray) {
-            return (JSONArray) data;
-        }
-        if (data instanceof JSONObject) {
-            Object rec = ((JSONObject) data).get("records");
-            if (rec instanceof JSONArray) {
-                return (JSONArray) rec;
-            }
-            if (rec instanceof JSONObject) {
-                JSONArray one = new JSONArray();
-                one.add(rec);
-                return one;
-            }
-        }
-        Object rec = resp.get("records");
-        if (rec instanceof JSONArray) {
-            return (JSONArray) rec;
-        }
-        if (rec instanceof JSONObject) {
-            JSONArray one = new JSONArray();
-            one.add(rec);
-            return one;
-        }
-        return null;
+        return XoqlRecords.documents(resp);
     }
 
     /** 对象 / 单元素数组 → JSONArray */
@@ -256,7 +232,7 @@ public abstract class SapPushBaseApi {
             List<String> part = list.subList(from, Math.min(from + QUERY_BATCH_SIZE, list.size()));
             String xoql = "SELECT id, " + field + " FROM " + entity + " WHERE " + field
                     + " IN (" + buildInClause(part) + ")";
-            logger.info(tag() + " SQL: " + xoql);
+            logger.debug(tag() + " SQL: " + xoql);
             try {
                 QueryResult<JSONObject> qr = XoqlService.instance().query(xoql);
                 if (qr != null && qr.getRecords() != null) {
@@ -348,7 +324,7 @@ public abstract class SapPushBaseApi {
             List<String> part = list.subList(from, Math.min(from + QUERY_BATCH_SIZE, list.size()));
             String xoql = "SELECT id, quoteNumberAutoGenerate__c, ownerId, verifier__c,quoteStatus__c,creatorOne__c,purchaserId__c FROM quote__c"
                     + " WHERE quoteNumberAutoGenerate__c IN (" + buildInClause(part) + ")";
-            logger.info(tag() + " SQL: " + xoql);
+            logger.debug(tag() + " SQL: " + xoql);
             try {
                 QueryResult<JSONObject> qr = XoqlService.instance().query(xoql);
                 if (qr != null && qr.getRecords() != null) {
@@ -420,6 +396,49 @@ public abstract class SapPushBaseApi {
             } catch (Exception e) {
                 logger.error(tag() + " 消息中心通知写入失败 条数=" + part.size() + " err=" + e.getMessage(), e);
             }
+        }
+    }
+
+    /** 报价/订单共用特价申请单回写；保留单据号、关联字段及成功/失败日志。 */
+    protected void writeBackSpecialOrder(String pmsFlag, String pmsId, Long recordId,
+                                         String number, boolean quotation) {
+        if (!"ESPA".equals(pmsFlag) || pmsId == null || pmsId.trim().isEmpty()) {
+            return;
+        }
+        String label = quotation ? "报价单" : "订单";
+        String numberField = quotation ? "quoteNumber" : "orderNumber";
+        String relationField = quotation ? "relevantQuoteNumber__c" : "relevantOrder__c";
+        if (recordId == null) {
+            logger.warn(tag() + " 特价" + label + "未落库，跳过特价申请单回写 " + numberField + "=" + number
+                    + ", pmsId=" + pmsId);
+            return;
+        }
+        try {
+            String sql = "SELECT id FROM specialOrderApplication__c WHERE specialOfferOrderNo__c = '"
+                    + pmsId.trim() + "' LIMIT 1";
+            QueryResult<JSONObject> res = XoqlService.instance().query(sql);
+            if (res == null || res.getRecords() == null || res.getRecords().isEmpty()) {
+                logger.warn(tag() + " 未找到特价申请单 specialOrderApplication__c: specialOfferOrderNo__c="
+                        + pmsId + "（" + label + " " + numberField + "=" + number + " 不挂接）");
+                return;
+            }
+            Long spId = res.getRecords().get(0).getLong("id");
+            if (spId == null) {
+                return;
+            }
+            SpecialOrderApplication__c sp = new SpecialOrderApplication__c();
+            sp.setId(spId);
+            if (quotation) {
+                sp.setRelevantQuoteNumber__c(recordId);
+            } else {
+                sp.setRelevantOrder__c(recordId);
+            }
+            OperateResult result = XObjectService.instance().update(sp, true);
+            logger.info(tag() + " 特价申请单回写" + label + ": spId=" + spId + ", " + relationField + "=" + recordId
+                    + ", " + numberField + "=" + number
+                    + ", success=" + (result != null && Boolean.TRUE.equals(result.getSuccess())));
+        } catch (Exception e) {
+            logger.error(tag() + " 特价申请单回写异常 " + numberField + "=" + number + " pmsId=" + pmsId, e);
         }
     }
 }

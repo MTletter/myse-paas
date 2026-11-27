@@ -2,6 +2,7 @@ package other.myse.general.api;
 
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
+import com.alibaba.fastjson.JSONException;
 import com.alibaba.fastjson.JSONObject;
 import com.rkhd.platform.sdk.api.annotations.RequestMethod;
 import com.rkhd.platform.sdk.api.annotations.RestApi;
@@ -23,12 +24,12 @@ import java.util.Set;
  * 发货地址查询接口
  * <p>
  * 入参：
- * - userId（用户id，必填）→ 映射 shipToParty__c.ownerId（所有人）
  * - accountId（账户id，必填）→ 映射 shipToParty__c.purchaseId__c（账户）
+ * - salesOrgId（销售组织id，选填，不传则不限制销售组织）→ 映射 shipToParty__c.f_Vkorg__c
  * - pageNum / pageSize（可选，默认 1 / 20，最大 200）
  * 对象：shipToParty__c（发货地址信息）
  * 返回：list[].id / customId__c（发货地址代码）/ shipToAddress__c（发货地址）
- * 固定条件：ownerId = userId AND purchaseId__c = accountId
+ * 固定条件：账户；选填销售组织；排除 isDeleted__c=1，兼容历史空删除标记
  * 排序：结果按地址代码（stras = customId__c.stras__c）升序返回
  * </p>
  */
@@ -52,11 +53,18 @@ public class ShipToAddressApi {
         }
 
         JSONObject requestBody = JSON.parseObject(body);
-        logger.info("requestBody:"+requestBody);
-//        Long userId = requestBody.getLong("userId");
         Long accountId = requestBody.getLong("accountId");
-        if ( accountId == null) {
-            return HttpUtil.fail("PARAM_ERROR", "userId 和 accountId 为必传参数").toJSONString();
+        if (accountId == null) {
+            return HttpUtil.fail("PARAM_ERROR", "accountId 为必传参数").toJSONString();
+        }
+        Long salesOrgId;
+        try {
+            salesOrgId = requestBody.getLong("salesOrgId");
+        } catch (NumberFormatException | JSONException e) {
+            return HttpUtil.fail("PARAM_ERROR", "salesOrgId 必须为有效的销售组织记录ID").toJSONString();
+        }
+        if (salesOrgId != null && salesOrgId <= 0) {
+            return HttpUtil.fail("PARAM_ERROR", "salesOrgId 必须为有效的销售组织记录ID").toJSONString();
         }
 
         int pageNum = requestBody.getIntValue("pageNum");
@@ -66,8 +74,14 @@ public class ShipToAddressApi {
         if (pageSize > MAX_PAGE_SIZE) pageSize = MAX_PAGE_SIZE;
         int offset = (pageNum - 1) * pageSize;
 
-        // 固定条件：用户id → ownerId，账户id → purchaseId__c
-        String where = " purchaseId__c = " + accountId;
+        // 删除标记：1=已删除，2=未删除；历史空值也保留。
+        String where = "purchaseId__c = " + accountId
+                + " AND (isDeleted__c != 1 OR isDeleted__c IS NULL)";
+        if (salesOrgId != null) {
+            where += " AND f_Vkorg__c = " + salesOrgId;
+        }
+        logger.info("ShipToAddressApi 查询 accountId=" + accountId + ", salesOrgId=" + salesOrgId
+                + ", pageNum=" + pageNum + ", pageSize=" + pageSize);
 
         // 分页查询：先取满足条件的全部记录（发货地址数量通常较少，上限 5000 防止极端情况），
         // 在 Java 端按地址代码（stras = customId__c.stras__c）升序排序 + 按 purchaseId__c+customId__c 去重后，
@@ -77,7 +91,7 @@ public class ShipToAddressApi {
         try {
             String xoql = "SELECT id, customId__c, purchaseId__c, customId__c.stras__c stras, shipToCity__c, shipToAddress__c,kunnr__c FROM shipToParty__c WHERE " + where
                     + " LIMIT 0, 5000";
-            logger.info("xoql:"+xoql);
+            logger.debug("ShipToAddressApi XOQL: " + xoql);
             QueryResult<JSONObject> qr = XoqlService.instance().query(xoql);
             if (qr != null && qr.getRecords() != null) {
                 for (Object o : qr.getRecords()) {
@@ -120,6 +134,7 @@ public class ShipToAddressApi {
                 list.add(item);
             }
         } catch (Exception e) {
+            logger.error("ShipToAddressApi 查询失败 accountId=" + accountId + ", salesOrgId=" + salesOrgId, e);
             return HttpUtil.fail("QUERY_ERROR", "查询发货地址失败：" + e.getMessage()).toJSONString();
         }
 
@@ -128,7 +143,8 @@ public class ShipToAddressApi {
         data.put("pageNum", pageNum);
         data.put("pageSize", pageSize);
         data.put("list", list);
-        logger.info("data:"+data);
+        logger.info("ShipToAddressApi 查询完成 accountId=" + accountId + ", salesOrgId=" + salesOrgId
+                + ", total=" + records.size() + ", returned=" + list.size());
         return HttpUtil.success(data).toJSONString();
     }
 }

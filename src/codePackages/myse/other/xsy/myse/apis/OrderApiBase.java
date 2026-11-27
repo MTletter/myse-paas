@@ -3,10 +3,10 @@ package other.xsy.myse.apis;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.http.RkhdHttpClient;
-import com.rkhd.platform.sdk.http.RkhdHttpData;
 import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
+import other.xsy.myse.utils.InternalXoql;
+import other.xsy.myse.utils.XoqlRecords;
 import other.xsy.myse.utils.StringUtil;
 
 import java.util.HashMap;
@@ -209,12 +209,7 @@ public abstract class OrderApiBase {
     /** 内部 XOQL 查询（系统鉴权，绕过 API 上下文对象级权限隔离），返回 records 数组。 */
     protected JSONArray queryInternal(String xoql) {
         try {
-            RkhdHttpData httpData = RkhdHttpData.newBuilder()
-                    .callString("/rest/data/v2.0/query/xoql")
-                    .callType("POST")
-                    .formData("xoql", xoql)
-                    .build();
-            String respStr = RkhdHttpClient.instance().performRequest(httpData);
+            String respStr = InternalXoql.request(xoql);
             if (respStr != null && !respStr.trim().isEmpty()) {
                 return extractRecords(JSON.parseObject(respStr));
             }
@@ -226,22 +221,7 @@ public abstract class OrderApiBase {
 
     /** 从内部 XOQL 响应中提取 records 数组（兼容 records 与 data.records 两种结构）。 */
     protected static JSONArray extractRecords(JSONObject resp) {
-        if (resp == null) {
-            return null;
-        }
-        if (resp.containsKey("records")) {
-            Object r = resp.get("records");
-            if (r instanceof JSONArray) {
-                return (JSONArray) r;
-            }
-        }
-        if (resp.containsKey("data") && resp.get("data") instanceof JSONObject) {
-            Object r = resp.getJSONObject("data").get("records");
-            if (r instanceof JSONArray) {
-                return (JSONArray) r;
-            }
-        }
-        return null;
+        return XoqlRecords.arrays(resp);
     }
 
     // ===================== 工具方法 =====================

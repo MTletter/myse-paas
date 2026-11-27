@@ -14,21 +14,20 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * PdfDecoder —— 把“整体 base64 包裹（或明文）的 query string，其 pdfContent 内嵌一个
- * 原始 PDF、且该 PDF 的二进制流用 base64 包裹”的数据，还原成可打开的 PDF，并解析出全部参数。
+ * PdfDecoder —— 解析整体 Base64 包裹或明文的查询参数，并还原内嵌的 PDF。
  *
  * 数据形态（支持以下两种）：
  *   A) 明文 query string：
  *      businessUnit=MySECn&documentType=P&documentKey=...&timestamp=...&pdfContent=%PDF-1.3...
  *   B) 整体 base64 包裹的 query string（即 base64(A)，常见于把整段数据塞进一个字段/文件）：
  *      WnVzaW5lc3M...（解码后即上面的 A）
- * 其中 pdfContent 的值 = 一个“流内容用 base64 包裹”的原始 PDF 文本（本数据集未做任何
+ * pdfContent 可直接包含 PDF 二进制，也可包含流经过 Base64 包裹的旧版 PDF（未做任何
  * URL 百分号编码，'%' 全部是 PDF 自身的注释行与二进制字面字节，故不再做 percentDecode，
  * 否则会把 %Devtype 之类误解码成 0xDE 破坏字体对象）。
  * 还原步骤：
  *   0) 若输入是整体 base64 包裹，先解开（自动识别）；
- *   1) 提取 pdfContent 值 -> 得到“流内容还是 base64”的 PDF 字节；
- *   2) 把每个 stream 块里的 base64 文本解码回原始字节（仅对“纯 base64 字符”的流解码，
+ *   1) 整段提取 pdfContent，交叉引用位置正确的 PDF 原样返回；
+ *   2) 对旧版 PDF，把 stream 块里的 base64 文本解码回原始字节（仅对“纯 base64 字符”的流解码，
  *      普通页面内容流保持原样），并同步修正 /Length -> 得到合法 PDF 字节；
  *   3) 重新扫描对象并重建 xref 交叉引用表，修正偏移，保证阅读器能直接打开。
  *
@@ -56,6 +55,13 @@ import java.util.regex.Pattern;
  */
 public final class PdfDecoder {
 
+    private static final String PDF_HEADER = "%PDF-";
+    private static final String PDF_EOF = "%%EOF";
+    private static final Pattern PDF_CONTENT_PARAM = Pattern.compile("(?:^|&)pdfContent=");
+    private static final Pattern START_XREF = Pattern.compile("startxref\\s+(\\d+)\\s+%%EOF[\\x00\\t\\n\\f\\r ]*");
+    private static final Pattern XREF_OBJECT = Pattern.compile("\\d+\\s+\\d+\\s+obj\\b");
+    private static final Pattern XREF_STREAM_TYPE = Pattern.compile("/Type\\s*/XRef\\b");
+
     private PdfDecoder() {
         throw new AssertionError("工具类不可实例化");
     }
@@ -66,6 +72,9 @@ public final class PdfDecoder {
     public static byte[] decode(byte[] input) throws IOException {
         byte[] unwrapped = maybeBase64Decode(input);
         byte[] pdf = extractPdfContent(unwrapped);
+        if (hasOriginalXref(pdf)) {
+            return pdf;
+        }
         byte[] decoded = rebuildStreams(pdf);
         byte[] withLen = fixLengths(decoded);
         return rebuildXref(withLen);
@@ -97,8 +106,7 @@ public final class PdfDecoder {
      * 支持输入为“整体 base64 包裹”的 query string（会自动先解开）。
      * 返回全部 key=value 原始值（本数据集未做百分号编码，'%' 均为 PDF 注释/二进制，
      * 故不再 percentDecode，以免破坏内嵌 PDF）。
-     * 注意：pdfContent 的值仍是“流被 base64 包裹”的原始 PDF 文本，
-     *      其完整还原（base64 流解码）请使用 getPdf() / decode()。
+     * pdfContent 以 ISO-8859-1 无损保存原始字节；解码或修复请使用 decode()。
      */
     public static Map<String, String> parseQuery(String query) {
         String u = tryUnwrapBase64(query);
@@ -109,11 +117,28 @@ public final class PdfDecoder {
         if (query == null || query.isEmpty()) {
             return map;
         }
+        if (query.startsWith(PDF_HEADER)) {
+            return map;
+        }
+        Matcher pdfParam = PDF_CONTENT_PARAM.matcher(query);
+        if (pdfParam.find()) {
+            int start = pdfParam.end();
+            int end = findInlinePdfEnd(query, start);
+            if (end >= 0) {
+                // PDF 内可出现 &、&& 甚至与参数名相同的字节，整段保留。
+                parseParameterPairs(query.substring(0, pdfParam.start()), map);
+                map.put("pdfContent", query.substring(start, end));
+                parseParameterPairs(query.substring(end), map);
+                return map;
+            }
+        }
+        parseParameterPairs(query, map);
+        return map;
+    }
+
+    private static void parseParameterPairs(String query, Map<String, String> map) {
         String lastKey = null;
-        // 注意：pdfContent 的值是一个完整 PDF，内部可能含有未转义的 '&'，
-        // 不能直接按 '&' 粗暴切分，否则值会被截断。规则：
-        //   仅当“段首是合法标识符且后跟 '='”时才视为新的 key=value；
-        //   否则（值内部含有 '&'）并入上一个参数的值。
+        // 兼容旧参数格式，未识别为参数的片段接回上一个值。
         for (String pair : query.split("&", -1)) {
             if (pair.isEmpty()) {
                 continue;
@@ -142,7 +167,6 @@ public final class PdfDecoder {
                 map.put(lastKey, map.get(lastKey) + "&" + pair);
             }
         }
-        return map;
     }
 
     /**
@@ -151,8 +175,7 @@ public final class PdfDecoder {
      */
     public static ParsedInput decodeWithParams(String query) throws IOException {
         Map<String, String> params = parseQuery(query);
-        // pdfContent 原始字节 —— 即“流还是 base64”的原始 PDF 文本（query 已按
-        // ISO-8859-1 为“一字符一字节”，getBytes(ISO_8859_1) 可无损还原）
+        // ISO-8859-1 一字符对应一字节，可无损取出 pdfContent。
         String pc = params.get("pdfContent");
         byte[] pdfContentRaw = (pc != null)
                 ? pc.getBytes(StandardCharsets.ISO_8859_1)
@@ -205,7 +228,7 @@ public final class PdfDecoder {
             return pdf;
         }
 
-        /** pdfContent 原始字节（“流仍是 base64”的 PDF 文本，未经任何解码）。 */
+        /** pdfContent 原始字节，未经流解码或修复。 */
         public byte[] getPdfContentRaw() {
             return pdfContentRaw;
         }
@@ -319,16 +342,67 @@ public final class PdfDecoder {
 
     public static byte[] extractPdfContent(byte[] in) {
         String s = new String(in, StandardCharsets.ISO_8859_1);
-        int idx = s.indexOf("pdfContent=");
-        if (idx < 0) {
-            return in; // 整段已经是编码后的 PDF
+        if (s.startsWith(PDF_HEADER)) {
+            return in;
         }
-        int start = idx + "pdfContent=".length();
-        int end = s.indexOf('&', start);
+        Matcher param = PDF_CONTENT_PARAM.matcher(s);
+        if (!param.find()) {
+            return in;
+        }
+        int start = param.end();
+        int end = findInlinePdfEnd(s, start);
         if (end < 0) {
-            end = s.length();
+            end = s.indexOf('&', start);
         }
-        return s.substring(start, end).getBytes(StandardCharsets.ISO_8859_1);
+        return s.substring(start, end < 0 ? s.length() : end).getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    /** 保留 PDF 结尾自身的换行，允许其后还有其他参数。 */
+    private static int findInlinePdfEnd(String input, int start) {
+        if (!input.startsWith(PDF_HEADER, start)) {
+            return -1;
+        }
+        int eof = input.lastIndexOf(PDF_EOF);
+        if (eof < start) {
+            return input.length();
+        }
+        int end = eof + PDF_EOF.length();
+        while (end < input.length() && "\0\t\n\f\r ".indexOf(input.charAt(end)) >= 0) {
+            end++;
+        }
+        return end;
+    }
+
+    /** 原生 PDF 的交叉引用位置正确时保留原始字节，避免误改二进制流。 */
+    private static boolean hasOriginalXref(byte[] pdf) {
+        String text = new String(pdf, StandardCharsets.ISO_8859_1);
+        int footer = text.lastIndexOf("startxref");
+        if (!text.startsWith(PDF_HEADER) || footer < 0) {
+            return false;
+        }
+        Matcher startXref = START_XREF.matcher(text).region(footer, text.length());
+        if (!startXref.matches()) {
+            return false;
+        }
+        try {
+            int offset = Integer.parseInt(startXref.group(1));
+            if (offset >= footer) {
+                return false;
+            }
+            if (text.startsWith("xref", offset)) {
+                return offset + 4 < footer && Character.isWhitespace(text.charAt(offset + 4));
+            }
+            Matcher object = XREF_OBJECT.matcher(text).region(offset, footer);
+            if (!object.lookingAt()) {
+                return false;
+            }
+            int stream = text.indexOf("stream", object.end());
+            int endObj = text.indexOf("endobj", object.end());
+            return stream >= 0 && stream < endObj && endObj < footer
+                    && XREF_STREAM_TYPE.matcher(text).region(object.end(), stream).find();
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     // ===================== 2. 还原 stream 内的 base64 =====================
@@ -404,7 +478,9 @@ public final class PdfDecoder {
 
             // 补一个 EOL（endstream 之前必须换行）
             out.write('\n');
-            pos = eIdx; // 下一次循环会连 "endstream" 一起原样拷出
+            // 跳过完整的 endstream，避免下轮误把其中的 stream 当成新流。
+            out.write(pdf, eIdx, KW_ENDSTREAM.length);
+            pos = eIdx + KW_ENDSTREAM.length;
         }
         return out.toByteArray();
     }
