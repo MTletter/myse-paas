@@ -232,7 +232,7 @@ public class Myse03QuotationCreateService extends QuotationApiBase {
                 q.setQuoteStatus__c(2);
                 MessageCenter__c msg=newNotification("【待确认】报价单:" + queryQuote.getQuoteNumberAutoGenerate__c() + " 待确认",
                         "【待确认】报价单:" + queryQuote.getQuoteNumberAutoGenerate__c() + " 待确认,请尽快处理。",
-                        q.getPurchaserId__c(), q.getOwnerId(), queryQuote.getQuoteNumberAutoGenerate__c(), "quote__c");
+                        queryQuote.getPurchaserId__c(), queryQuote.getOwnerId(), queryQuote.getQuoteNumberAutoGenerate__c(), "quote__c");
                 logger.info("msg:"+msg);
                 OperateResult msgRes=XObjectService.instance().insert(msg,true);
                 logger.info("msgRes:"+msgRes);

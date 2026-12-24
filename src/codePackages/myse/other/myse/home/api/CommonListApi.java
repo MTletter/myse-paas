@@ -61,6 +61,12 @@ public class CommonListApi {
     // ===================== 1. 常用清单列表页 =====================
     @RestMapping(value = "/commonlist/list", method = RequestMethod.POST)
     public String list(@RestBeanParam(name = "json") String body) {
+        String response = handleList(body);
+        logger.info("CommonListApi.list 出参: " + response);
+        return response;
+    }
+
+    private String handleList(String body) {
         logger.info("常用清单查询："+body);
         try {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑
@@ -154,6 +160,12 @@ public class CommonListApi {
     // ===================== 2. 常用清单明细 =====================
     @RestMapping(value = "/commonlist/detail", method = RequestMethod.POST)
     public String detail(@RestBeanParam(name = "json") String body) {
+        String response = handleDetail(body);
+        logger.info("CommonListApi.detail 出参: " + response);
+        return response;
+    }
+
+    private String handleDetail(String body) {
         try {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑
             String guard = PermissionChangeGuard.checkPermissionChanged("CommonListApi");
@@ -170,7 +182,7 @@ public class CommonListApi {
                 return HttpUtil.fail("PARAM_ERROR", "常用清单id(id)不能为空").toJSONString();
             }
 
-            String commonListXoql = "SELECT id, name,legalEntity__c FROM commonList__c WHERE id="+listId;
+            String commonListXoql = "SELECT id, name,legalEntity__c,createdAt FROM commonList__c WHERE id="+listId;
             logger.info("commonListXoql:"+commonListXoql);
             QueryResult<JSONObject> commonListQr = XoqlService.instance().query(commonListXoql);
             if (commonListQr != null && commonListQr.getRecords() != null) {
@@ -182,6 +194,7 @@ public class CommonListApi {
                     data.put("name",r.getString("name") );
                     data.put("legalEntity", parseLegalEntityText(r.get("legalEntity__c")));
                     data.put("legalEntityCodes", parseLegalEntityCodes(r.get("legalEntity__c")));
+                    data.put("createdAt", formatTimestamp(r.get("createdAt")));
                 }
             }
 
@@ -275,6 +288,12 @@ public class CommonListApi {
     // ===================== 3. 常用清单创建 / 更新 =====================
     @RestMapping(value = "/commonlist/create", method = RequestMethod.POST)
     public String create(@RestBeanParam(name = "json") String body) {
+        String response = handleCreate(body);
+        logger.info("CommonListApi.create 出参: " + response);
+        return response;
+    }
+
+    private String handleCreate(String body) {
         logger.info("常用清单创建/更新："+body);
         try {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑

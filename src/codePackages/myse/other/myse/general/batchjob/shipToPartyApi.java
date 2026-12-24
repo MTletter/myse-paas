@@ -46,6 +46,12 @@ public class shipToPartyApi {
      */
     @RestMapping(value = "/shipToParty/fillAccountNow", method = RequestMethod.POST)
     public String executeNow(@RestBeanParam(name = "json") String body) {
+        String response = handleExecuteNow(body);
+        logger.info("shipToPartyApi.executeNow 出参: " + response);
+        return response;
+    }
+
+    private String handleExecuteNow(String body) {
         boolean dryRun = false;
         if (body != null && !body.trim().isEmpty()) {
             try {
@@ -68,6 +74,12 @@ public class shipToPartyApi {
 
     @RestMapping(value = "/shipToParty/fillAccount", method = RequestMethod.POST)
     public String execute(@RestBeanParam(name = "json") String body) {
+        String response = handleExecute(body);
+        logger.info("shipToPartyApi.execute 出参: " + response);
+        return response;
+    }
+
+    private String handleExecute(String body) {
         PrepareParam prepareParam = new PrepareParam();
         boolean dryRun = false;
         if (body != null && !body.trim().isEmpty()) {

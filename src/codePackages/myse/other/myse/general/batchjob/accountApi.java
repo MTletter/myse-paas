@@ -16,6 +16,12 @@ public class accountApi {
 
     @RestMapping(value = "/account/syncAccount", method = RequestMethod.POST)
     public String execute(@RestBeanParam(name = "json") String body) {
+        String response = handleExecute(body);
+        logger.info("accountApi.execute 出参: " + response);
+        return response;
+    }
+
+    private String handleExecute(String body) {
         PrepareParam prepareParam = new PrepareParam();
         try {
             logger.debug("jobId:" + BatchJobProService.instance().addBatchJob(AccountSyncSAPBatchJob.class, 10, prepareParam));

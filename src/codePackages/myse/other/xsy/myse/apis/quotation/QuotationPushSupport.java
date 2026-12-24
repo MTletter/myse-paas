@@ -26,8 +26,6 @@ abstract class QuotationPushSupport extends SapPushBaseApi {
     protected static final Long MESSAGE_CENTER_BUSI_TYPE;
     protected static final int MSG_TYPE_TODO = 1;
     protected static final int MSG_STATUS_CHANGED = 6;
-    protected static final String QUOTE_STATUS_REJECTED_API_KEY = "5";
-    protected static final String QUOTE_STATUS_REJECTED_LABEL = "全部拒单";
     static {
         try {
             CustomConfigService instance = CustomConfigService.instance();
@@ -134,23 +132,6 @@ abstract class QuotationPushSupport extends SapPushBaseApi {
             }
         }
         return null;
-    }
-    protected boolean isRejectedStatus(Integer oldStatus,
-                                     Map<String, Integer> apiKeyToValue,
-                                     Map<Integer, String> valueToLabel) {
-        if (oldStatus == null) {
-            return false;
-        }
-        if (apiKeyToValue != null) {
-            Integer rejectedValue = apiKeyToValue.get(QUOTE_STATUS_REJECTED_API_KEY);
-            if (rejectedValue != null && rejectedValue.equals(oldStatus)) {
-                return true;
-            }
-        }
-        if (valueToLabel != null && QUOTE_STATUS_REJECTED_LABEL.equals(valueToLabel.get(oldStatus))) {
-            return true;
-        }
-        return false;
     }
     protected String normalizePos(String p) {
         if (p == null) {

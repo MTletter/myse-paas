@@ -36,14 +36,24 @@ public final class PaQueryEnricher {
         String salesOrg = request.getJSONObject("HEADER_IN").getString("COMPANYCODE");
         Map<String, JSONArray> orgs = repository.findProductOrgs(productIds, salesOrg);
         Set<String> salesUnits = new LinkedHashSet<>();
+        Set<String> weightUnits = new LinkedHashSet<>();
         for (JSONObject product : products.values()) {
             JSONArray productOrgs = orgs.get(text(product, "id"));
             addIfPresent(salesUnits, salesOrgField(productOrgs, text(product, "unit"), SALES_ORG_UNIT));
+            addIfPresent(weightUnits, text(product, "weightUnit__c"));
         }
         Map<String, JSONObject> packs = repository.findPacks(productIds, salesUnits);
+        Set<String> unitCodes = new LinkedHashSet<>(salesUnits);
+        unitCodes.addAll(weightUnits);
+        Map<String, String> unitNames = repository.findUnitNames(unitCodes);
+        Set<String> missingUnits = new LinkedHashSet<>(unitCodes);
+        missingUnits.removeAll(unitNames.keySet());
+        if (!missingUnits.isEmpty()) {
+            logger.warn("PaQuery 单位转换未匹配，保留 ISO, codes=" + missingUnits);
+        }
 
         ProductLookups lookups = new ProductLookups(products, packs, orgs, loadFamilies(products, orgs),
-                loadPaymentDescriptions(products, orgs));
+                loadPaymentDescriptions(products, orgs), unitNames);
         FillStats stats = new FillStats();
         visitObjects(sapResult, true, row -> fillProductInfo(row, lookups, stats));
         logger.info("PaQuery 产品补充完成, salesOrg=" + salesOrg + ", catalogCount=" + keys.catalogNumbers.size()
@@ -51,7 +61,8 @@ public final class PaQueryEnricher {
                 + ", filledRows=" + stats.filledRows + ", missingProduct=" + stats.missingProduct
                 + ", missingPack=" + stats.missingPack + ", missingMoq=" + stats.missingMoq
                 + ", missingMpg=" + stats.missingMpg + ", missingFamily=" + stats.missingFamily
-                + ", missingPaymentDescription=" + stats.missingPaymentDescription);
+                + ", missingPaymentDescription=" + stats.missingPaymentDescription
+                + ", unitCount=" + unitCodes.size() + ", matchedUnitCount=" + unitNames.size());
     }
 
     private static LookupKeys collectLookupKeys(JSONObject sapResult) {
@@ -142,17 +153,18 @@ public final class PaQueryEnricher {
 
         JSONObject productInfo = new JSONObject();
         productInfo.putAll(product);
-        // 重量与单位均取产品。返回值继续使用现有字段 weightUnit__c。
+        // 重量与单位均取产品，拼接转换后的 MU，沿用已有 weightUnit__c 返回字段。
         String weight = text(product, "weight__c");
+        String weightUnit = text(product, "weightUnit__c");
         productInfo.remove("weight__c");
-        if (!weight.isEmpty()) {
-            productInfo.put("weightUnit__c", weight + text(product, "weightUnit__c"));
+        if (!weight.isEmpty() || !weightUnit.isEmpty()) {
+            productInfo.put("weightUnit__c", weight + lookups.unitNames.getOrDefault(weightUnit, weightUnit));
         }
         String productId = text(product, "id");
         String productUnit = text(product, "unit");
         JSONArray orgs = productId.isEmpty() ? null : lookups.orgs.get(productId);
         String salesUnit = salesOrgField(orgs, productUnit, SALES_ORG_UNIT);
-        productInfo.put(SALES_ORG_UNIT, salesUnit);
+        productInfo.put(SALES_ORG_UNIT, lookups.unitNames.getOrDefault(salesUnit, salesUnit));
         String deliveryUnit = salesOrgField(orgs, productUnit, "deliveryUnit__c");
         addPackInfo(productInfo, productId, salesUnit, deliveryUnit, lookups.packs, stats);
         addSalesOrgInfo(productInfo, productId, productUnit, orgs, lookups, stats);
@@ -262,14 +274,17 @@ public final class PaQueryEnricher {
         final Map<String, JSONArray> orgs;
         final FamilyLookups families;
         final Map<String, String> paymentDescriptions;
+        final Map<String, String> unitNames;
 
         ProductLookups(Map<String, JSONObject> products, Map<String, JSONObject> packs,
-                       Map<String, JSONArray> orgs, FamilyLookups families, Map<String, String> paymentDescriptions) {
+                       Map<String, JSONArray> orgs, FamilyLookups families, Map<String, String> paymentDescriptions,
+                       Map<String, String> unitNames) {
             this.products = products;
             this.packs = packs;
             this.orgs = orgs;
             this.families = families;
             this.paymentDescriptions = paymentDescriptions;
+            this.unitNames = unitNames;
         }
     }
 

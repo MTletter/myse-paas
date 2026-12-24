@@ -48,7 +48,13 @@ public final class BatchOperateUtils {
     }
 
     public static int batchInsert(List<XObject> list, String label, List<String> errors, int batchSize) {
-        return batchOperate(list, label, errors, batchSize, true);
+        return batchOperate(list, label, errors, batchSize, "插入",
+                part -> XObjectService.instance().insert(part, true, true));
+    }
+
+    public static int batchInsertSapRecords(List<XObject> list, String label, List<String> errors) {
+        return batchOperate(list, label, errors, DEFAULT_BATCH_SIZE, "插入",
+                part -> SapBatchWrite.insert(part, true, true));
     }
 
     /**
@@ -64,13 +70,18 @@ public final class BatchOperateUtils {
     }
 
     public static int batchDelete(List<XObject> stubs, String label, List<String> errors, int batchSize) {
-        return batchOperate(stubs, label, errors, batchSize, false);
+        return batchOperate(stubs, label, errors, batchSize, "删除",
+                part -> XObjectService.instance().delete(part));
+    }
+
+    @FunctionalInterface
+    private interface BatchOperation {
+        BatchOperateResult write(List<XObject> records) throws Exception;
     }
 
     /** 保留分组顺序、SDK 参数及整批失败后继续下一批的规则。 */
     private static int batchOperate(List<XObject> list, String label, List<String> errors,
-                                    int batchSize, boolean insert) {
-        String action = insert ? "插入" : "删除";
+                                    int batchSize, String action, BatchOperation operation) {
         if (list == null || list.isEmpty()) {
             return 0;
         }
@@ -80,8 +91,7 @@ public final class BatchOperateUtils {
             for (int i = 0; i < group.size(); i += batchSize) {
                 List<XObject> part = new ArrayList<>(group.subList(i, Math.min(i + batchSize, group.size())));
                 try {
-                    BatchOperateResult br = insert ? XObjectService.instance().insert(part, true, true)
-                            : XObjectService.instance().delete(part);
+                    BatchOperateResult br = operation.write(part);
                     // ⚠️ 整批级错误：operateResults 可能为 null，只有 success/errorMessage 带信息
                     if (br == null || !Boolean.TRUE.equals(br.getSuccess())) {
                         addError(errors, "批量" + action + label + "[" + en.getKey() + "]整批失败: "

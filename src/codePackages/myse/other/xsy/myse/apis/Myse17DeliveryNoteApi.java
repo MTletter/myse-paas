@@ -30,6 +30,10 @@ public class Myse17DeliveryNoteApi {
 
     @RestMapping(value = "/document/delivery-note", method = RequestMethod.POST)
     public String execute(@RestBeanParam(name = "json") String body) {
+        return other.xsy.myse.utils.ApiLog.invoke("MYSE-17", body, () -> handleExecute(body));
+    }
+
+    private String handleExecute(String body) {
         try {
             DeliveryNoteRepository repository = new DeliveryNoteRepository();
             DeliveryNoteMapper mapper = new DeliveryNoteMapper(repository);

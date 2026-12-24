@@ -81,10 +81,11 @@ public class FileBatchDownloadApi {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑
             String guard = PermissionChangeGuard.checkPermissionChanged("FileBatchDownloadApi");
             if (guard != null) {
+                logger.info("FileBatchDownloadApi.execute 出参: " + guard);
                 return guard;
             }
             if (body == null || body.isEmpty()) {
-                return HttpUtil.fail("PARAM_EMPTY", "请求体不能为空").toJSONString();
+                return logResponse(HttpUtil.fail("PARAM_EMPTY", "请求体不能为空"));
             }
 
             JSONObject req = JSON.parseObject(body);
@@ -92,11 +93,11 @@ public class FileBatchDownloadApi {
             // 解析 fileIds：支持数组与逗号分隔字符串两种写法，并去重、去空
             List<String> fileIds = parseFileIds(req);
             if (fileIds.isEmpty()) {
-                return HttpUtil.fail("PARAM_ERROR", "fileIds 不能为空（支持数组或逗号分隔字符串）").toJSONString();
+                return logResponse(HttpUtil.fail("PARAM_ERROR", "fileIds 不能为空（支持数组或逗号分隔字符串）"));
             }
             if (fileIds.size() > MAX_FILE_COUNT) {
-                return HttpUtil.fail("PARAM_ERROR",
-                        "单次最多下载 " + MAX_FILE_COUNT + " 个文件，当前 " + fileIds.size() + " 个").toJSONString();
+                return logResponse(HttpUtil.fail("PARAM_ERROR",
+                        "单次最多下载 " + MAX_FILE_COUNT + " 个文件，当前 " + fileIds.size() + " 个"));
             }
 
             logger.info("FileBatchDownload 开始，文件数=" + fileIds.size() + " ids=" + fileIds);
@@ -121,12 +122,37 @@ public class FileBatchDownloadApi {
             data.put("files", files);
 
             logger.info("FileBatchDownload 完成，成功=" + successCount + "/" + fileIds.size());
-            return HttpUtil.success(data).toJSONString();
+            return logResponse(HttpUtil.success(data));
 
         } catch (Exception e) {
             logger.error("FileBatchDownload 执行异常", e);
-            return HttpUtil.fail("INTERNAL_ERROR", e.getMessage()).toJSONString();
+            return logResponse(HttpUtil.fail("INTERNAL_ERROR", e.getMessage()));
         }
+    }
+
+    /** 日志保留每个文件的返回信息，文件正文仅通过接口响应传输。 */
+    private String logResponse(JSONObject response) {
+        JSONObject data = response.getJSONObject("data");
+        JSONArray files = data == null ? null : data.getJSONArray("files");
+        if (files == null) {
+            logger.info("FileBatchDownloadApi.execute 出参: " + response.toJSONString());
+        } else {
+            JSONArray fileMetadata = new JSONArray();
+            for (int i = 0; i < files.size(); i++) {
+                JSONObject metadata = new JSONObject();
+                metadata.putAll(files.getJSONObject(i));
+                metadata.remove("contentBase64");
+                fileMetadata.add(metadata);
+            }
+            JSONObject logData = new JSONObject();
+            logData.putAll(data);
+            logData.put("files", fileMetadata);
+            JSONObject logResponse = new JSONObject();
+            logResponse.putAll(response);
+            logResponse.put("data", logData);
+            logger.info("FileBatchDownloadApi.execute 出参: " + logResponse.toJSONString());
+        }
+        return response.toJSONString();
     }
 
     /**

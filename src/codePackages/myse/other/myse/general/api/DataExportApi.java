@@ -54,6 +54,18 @@ public class DataExportApi {
 
     @RestMapping(value = "/export/data", method = RequestMethod.POST)
     public Object execute(@RestBeanParam(name = "json") String body) {
+        Object response = handleExecute(body);
+        if (response instanceof RkhdBlob) {
+            RkhdBlob blob = (RkhdBlob) response;
+            logger.info("DataExportApi.execute 出参: fileName=" + blob.getFileName()
+                    + ", size=" + blob.getBytes().length);
+        } else {
+            logger.info("DataExportApi.execute 出参: " + response);
+        }
+        return response;
+    }
+
+    private Object handleExecute(String body) {
         long startAt = System.currentTimeMillis();
         try {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑

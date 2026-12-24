@@ -187,6 +187,7 @@ public class QuotationPushService extends QuotationPushSupport {
             Map<String, Long> saleOrgMap = queryIdsByFieldIn("saleorg__c", "companyCode__c", bukrsSet);
             Map<String, Long> orderMap = queryIdsByFieldIn("order__c", "orderNumberAutoGenerate__c", sapOrderNos);
             Map<String, Long> productMap = queryIdsByFieldIn("product", "productCode__c", matNos);
+            Map<Long, Map<Long, String>> pricesByOrg = queryPriceRestrictions(productMap.values(), saleOrgMap.values());
 
             // 报价单状态选项集：整请求只取一次
             Map<String, Map<String, Integer>> quoteStatusMap = QueryUtil.getPicklistDescriptionApiKeyToValue("quote__c");
@@ -238,6 +239,8 @@ public class QuotationPushService extends QuotationPushSupport {
                 if (doc.quoteId == null || doc.dtl == null) {
                     continue;
                 }
+                Map<Long, String> priceRestrictions = pricesByOrg == null ? null
+                        : pricesByOrg.getOrDefault(saleOrgMap.get(doc.bukrs), Collections.emptyMap());
                 Map<String, ExistingDetail> existingByPos = existingByQuote.get(doc.quoteId);
                 if (existingByPos == null) {
                     existingByPos = new HashMap<>();
@@ -251,7 +254,7 @@ public class QuotationPushService extends QuotationPushSupport {
                         continue;
                     }
                     try {
-                        PendingDetail pd = mapper.buildDetail(doc, item, existingByPos, productMap);
+                        PendingDetail pd = mapper.buildDetail(doc, item, existingByPos, productMap, priceRestrictions);
                         if (pd.d.getId() != null) {
                             toUpdateDetail.add(pd);
                         } else {

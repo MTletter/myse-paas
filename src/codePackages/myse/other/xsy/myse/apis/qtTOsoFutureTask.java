@@ -19,6 +19,8 @@ import org.apache.commons.lang.StringUtils;
 import other.xsy.myse.utils.HttpUtil;
 import other.xsy.myse.utils.PiConfig;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -287,17 +289,29 @@ public class qtTOsoFutureTask implements FutureTask {
 
         // ===================== ZITEMDEVDAT（明细行）=====================
         JSONArray zItemDevDatItems = new JSONArray();
+        String defaultDeliveryDate = LocalDate.now(ZoneId.of("Asia/Shanghai")).plusDays(1).toString();
+        int defaultDateCount = 0;
         for (JSONObject d : details) {
             JSONObject zItemDevDatItem = new JSONObject();
             Long productId = d.getLong("catalogNumber__c");
             zItemDevDatItem.put("POSNR", toInt(d.get("posicion__c")));                  // 行号 → posicion__c
             zItemDevDatItem.put("MATNR", productNameMap.getOrDefault(productId, ""));   // 物料号 → productName
-            zItemDevDatItem.put("EDATU", formatDateSAP(d.getLong("requestedDeliveryDate__c"))); // 交货日期
+            Long requestedDeliveryDate = d.getLong("requestedDeliveryDate__c");
+            if (requestedDeliveryDate == null) {
+                zItemDevDatItem.put("EDATU", defaultDeliveryDate);
+                defaultDateCount++;
+            } else {
+                zItemDevDatItem.put("EDATU", formatDateSAP(requestedDeliveryDate));
+            }
             zItemDevDatItem.put("YYCRITICAL", "");
             zItemDevDatItem.put("DLV_GROUP", "000");
             zItemDevDatItem.put("ZTESTREPORT", "");
             zItemDevDatItem.put("CUSTOMERID", nullSafe(padKunnr(d.getString("shipToCode__c"))));
             zItemDevDatItems.add(zItemDevDatItem);
+        }
+        if (defaultDateCount > 0) {
+            logger.info("MYSE-04 期望发货日期默认 D+1, quoteId=" + quote.getId()
+                    + ", EDATU=" + defaultDeliveryDate + ", 明细数=" + defaultDateCount);
         }
         JSONObject zItemDevDat = new JSONObject();
         zItemDevDat.put("item", zItemDevDatItems);

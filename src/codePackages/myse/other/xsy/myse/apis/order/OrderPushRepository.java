@@ -16,8 +16,9 @@ import other.xsy.myse.apis.*;
 
 /** 查询和关联预取；保持原接口处理顺序与异常规则。 */
 final class OrderPushRepository extends OrderPushSupport {
-    private static final int QUOTE_DETAIL_PAGE_SIZE = 300;
+    private static final int QUERY_PAGE_SIZE = 300;
     private static final int MAX_QUOTE_DETAIL_ROWS = 50000;
+    private static final int MAX_SUBSCRIPTION_ROWS = 50000;
 
     private final OrderPushService context;
 
@@ -185,8 +186,8 @@ final class OrderPushRepository extends OrderPushSupport {
 
     private Map<Long, Map<Integer, Long>> loadQuoteDateBatch(String baseSql) throws Exception {
         Map<Long, Map<Integer, Long>> dates = new HashMap<>();
-        for (int offset = 0; offset < MAX_QUOTE_DETAIL_ROWS; offset += QUOTE_DETAIL_PAGE_SIZE) {
-            String sql = baseSql + " ORDER BY id LIMIT " + offset + ", " + QUOTE_DETAIL_PAGE_SIZE;
+        for (int offset = 0; offset < MAX_QUOTE_DETAIL_ROWS; offset += QUERY_PAGE_SIZE) {
+            String sql = baseSql + " ORDER BY id LIMIT " + offset + ", " + QUERY_PAGE_SIZE;
             JSONArray records = extractRecords(JSON.parseObject(InternalXoql.request(sql)));
             if (records == null) {
                 throw new IllegalStateException("报价明细查询响应缺少 records");
@@ -211,11 +212,49 @@ final class OrderPushRepository extends OrderPushSupport {
                     byPosition.put(position, null);
                 }
             }
-            if (records.size() < QUOTE_DETAIL_PAGE_SIZE) {
+            if (records.size() < QUERY_PAGE_SIZE) {
                 return dates;
             }
         }
         throw new IllegalStateException("报价明细查询达到上限，数据不完整");
+    }
+
+    Map<Long, List<JSONObject>> queryActiveSubscriptions(Set<Long> detailIds) {
+        Map<Long, List<JSONObject>> subscriptions = new HashMap<>();
+        List<Long> ids = new ArrayList<>(detailIds);
+        for (int from = 0; from < ids.size(); from += QUERY_BATCH_SIZE) {
+            List<Long> part = ids.subList(from, Math.min(from + QUERY_BATCH_SIZE, ids.size()));
+            String baseSql = "SELECT id, orderDetail__c, subscriber__c, order__c, account__c FROM subscribe__c"
+                    + " WHERE isSubscribed__c = 1 AND orderDetail__c IN (" + SapReferenceQuery.joinIds(part) + ")";
+            try {
+                subscriptions.putAll(loadSubscriptionBatch(baseSql));
+            } catch (Exception e) {
+                logger.warn(TAG + " 有效订阅查询失败 detailIds=" + part, e);
+            }
+        }
+        return subscriptions;
+    }
+
+    private Map<Long, List<JSONObject>> loadSubscriptionBatch(String baseSql) throws Exception {
+        Map<Long, List<JSONObject>> subscriptions = new HashMap<>();
+        for (int offset = 0; offset < MAX_SUBSCRIPTION_ROWS; offset += QUERY_PAGE_SIZE) {
+            String sql = baseSql + " ORDER BY id LIMIT " + offset + ", " + QUERY_PAGE_SIZE;
+            JSONArray records = extractRecords(JSON.parseObject(InternalXoql.request(sql)));
+            if (records == null) {
+                throw new IllegalStateException("有效订阅查询响应缺少 records");
+            }
+            for (int i = 0; i < records.size(); i++) {
+                JSONObject row = records.getJSONObject(i);
+                Long detailId = row == null ? null : JsonValues.asLong(row.get("orderDetail__c"));
+                if (detailId != null) {
+                    subscriptions.computeIfAbsent(detailId, ignored -> new ArrayList<>()).add(row);
+                }
+            }
+            if (records.size() < QUERY_PAGE_SIZE) {
+                return subscriptions;
+            }
+        }
+        throw new IllegalStateException("有效订阅查询达到上限，数据不完整");
     }
 
     Map<Long, Map<Integer, ExistingDetail>> queryExistingDetailsByOrderIds(Set<Long> orderIds) {
@@ -231,7 +270,7 @@ final class OrderPushRepository extends OrderPushSupport {
             inClause.append(id);
         }
         String xoql = "SELECT id, order__c, posicion__c, requestedDeliveryDate__c, promiseDate__c,"
-                + " lineItemStatus__c, subscribe__c FROM orderDetail__c WHERE order__c IN (" + inClause + ")";
+                + " lineItemStatus__c FROM orderDetail__c WHERE order__c IN (" + inClause + ")";
         logger.debug(TAG + " 内部XOQL: " + xoql);
         try {
             RkhdHttpData httpData = RkhdHttpData.newBuilder()
@@ -262,10 +301,9 @@ final class OrderPushRepository extends OrderPushSupport {
                         }
                         ExistingDetail ref = new ExistingDetail();
                         ref.id = Long.parseLong(id.toString());
-                        ref.requestedDeliveryDate = extractTs(rec.get("requestedDeliveryDate__c"));
-                        ref.promiseDate = extractTs(rec.get("promiseDate__c"));
+                        ref.requestedDeliveryDate = rec.getLong("requestedDeliveryDate__c");
+                        ref.promiseDate = rec.getLong("promiseDate__c");
                         ref.lineItemStatus__c = rec.getInteger("lineItemStatus__c");
-                        ref.subscribe__c = rec.getBoolean("subscribe__c");
                         ExistingDetail prevRef = byPos.put(posKey, ref);
                         if (prevRef != null && !prevRef.id.equals(ref.id)) {
                             logger.warn(TAG + " 订单明细行号重复(数字化后相同): orderId=" + orderId

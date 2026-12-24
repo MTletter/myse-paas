@@ -117,6 +117,12 @@ public class RoleRequestListApi {
 
     @RestMapping(value = "/role-request/list", method = RequestMethod.POST)
     public String list(@RestBeanParam(name = "json") String body) {
+        String response = handleList(body);
+        logger.info("RoleRequestListApi.list 出参: " + response);
+        return response;
+    }
+
+    private String handleList(String body) {
         long startTs = System.currentTimeMillis();
         try {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑

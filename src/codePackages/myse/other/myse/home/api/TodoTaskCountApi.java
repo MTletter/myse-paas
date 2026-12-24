@@ -7,6 +7,7 @@ import com.rkhd.platform.sdk.api.annotations.RequestMethod;
 import com.rkhd.platform.sdk.api.annotations.RestApi;
 import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
 import com.rkhd.platform.sdk.api.annotations.RestMapping;
+import com.rkhd.platform.sdk.context.ScriptRuntimeContext;
 import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
 import com.rkhd.platform.sdk.model.QueryResult;
@@ -15,6 +16,7 @@ import com.rkhd.platform.sdk.service.XObjectService;
 import com.rkhd.platform.sdk.service.XoqlService;
 import org.apache.commons.lang.StringUtils;
 import other.myse.home.utils.HttpUtil;
+import other.myse.home.utils.TodoTaskFilter;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -37,7 +39,7 @@ import java.util.Set;
  *   <li>客户维度：account__c IN (入参 accountIds)</li>
  *   <li>可选：todoTypes（1 待解单 / 2 待确认 / 3 待审批），不传 = 全部类型</li>
  *   <li>已读状态（isRead__c）不参与过滤（与列表一致，已读/未读都算待办）</li>
- *   <li>不按接收人（ownerId）过滤 —— 与列表接口一致，统计的是这些客户下全部待办</li>
+ *   <li>待解单按客户统计，待确认和待审批还须匹配当前登录用户（ownerId）</li>
  * </ul>
  * </p>
  * <p>
@@ -65,6 +67,12 @@ public class TodoTaskCountApi {
 
     @RestMapping(value = "/todo/count", method = RequestMethod.POST)
     public String execute(@RestBeanParam(name = "json") String body) {
+        String response = handleExecute(body);
+        logger.info("TodoTaskCountApi.execute 出参: " + response);
+        return response;
+    }
+
+    private String handleExecute(String body) {
         try {
             if (body == null || body.isEmpty()) {
                 return HttpUtil.fail("PARAM_EMPTY", "请求体不能为空").toJSONString();
@@ -80,13 +88,15 @@ public class TodoTaskCountApi {
 
             // todoTypes：可选，不传 = 全部待办类型
             JSONArray todoTypes = req.getJSONArray("todoTypes");
+            Long userId = ScriptRuntimeContext.instance().getUserId();
 
-            logger.info(TAG + " 入参: accountIds=" + accountIds + " todoTypes=" + todoTypes);
+            logger.info(TAG + " 入参: accountIds=" + accountIds + " todoTypes=" + todoTypes + " userId=" + userId);
 
             // 固定条件（与客户无关的部分）
             List<String> baseConditions = new ArrayList<>();
             baseConditions.add("messageType__c = " + MESSAGE_TYPE_TODO);
             baseConditions.add("isHandle__c = 2");
+            baseConditions.add(TodoTaskFilter.recipientScope(userId));
             if (todoTypes != null && !todoTypes.isEmpty()) {
                 baseConditions.add("todoType__c IN ("
                         + StringUtils.join(todoTypes.toJavaList(Integer.class), ",") + ")");

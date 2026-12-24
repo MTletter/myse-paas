@@ -69,15 +69,15 @@ public class ApprovalListApi extends ApprovalBaseApi {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑
             String guard = checkPermissionChanged(TAG);
             if (guard != null) {
-                return guard;
+                return logOut(TAG, guard);
             }
             resp = doList(body, startTs);
         } catch (Exception e) {
             logger.error(TAG + " 处理异常: " + e.getMessage(), e);
             resp = HttpUtil.fail("INTERNAL_ERROR", e.getMessage()).toJSONString();
-            logger.error(TAG + " 出参: " + resp);
+
         }
-        return resp;
+        return logOut(TAG, resp);
     }
 
     /** 业务逻辑（异常统一冒泡到 {@link #list(String)} 兜底，本方法不重复打异常日志） */

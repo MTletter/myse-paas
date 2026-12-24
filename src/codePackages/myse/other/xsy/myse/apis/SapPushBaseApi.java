@@ -1,5 +1,6 @@
 package other.xsy.myse.apis;
 
+import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.rkhd.platform.sdk.data.model.MessageCenter__c;
@@ -11,10 +12,14 @@ import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
 import com.rkhd.platform.sdk.model.QueryResult;
 import com.rkhd.platform.sdk.service.XoqlService;
+import other.xsy.myse.utils.InternalXoql;
+import other.xsy.myse.utils.JsonValues;
+import other.xsy.myse.utils.SapReferenceQuery;
 import other.xsy.myse.utils.XoqlRecords;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -42,6 +47,7 @@ public abstract class SapPushBaseApi {
     /** IN 查询 / 批量写入分批大小 */
     protected static final int QUERY_BATCH_SIZE = 100;
     protected static final int WRITE_BATCH_SIZE = 200;
+    private static final int PRODUCT_ORG_PAGE_SIZE = 300;
 
     /** 子类返回自己的日志 TAG（如 MYSE-14 / MYSE-15） */
     protected abstract String tag();
@@ -109,6 +115,21 @@ public abstract class SapPushBaseApi {
             v = trimToNull(asString(item, "ITEMCUSTOMERID"));
         }
         return v;
+    }
+
+    protected String normalizeKunnr(String s) {
+        if (s == null) {
+            return null;
+        }
+        String v = s.trim();
+        if (v.isEmpty()) {
+            return null;
+        }
+        try {
+            return String.valueOf(Long.parseLong(v));
+        } catch (NumberFormatException e) {
+            return v;
+        }
     }
 
     /**
@@ -256,6 +277,55 @@ public abstract class SapPushBaseApi {
         return map;
     }
 
+    /** 销售组织 id → (产品 id → 限制价格)。查询失败返回 null，调用方保留原 attr8。 */
+    protected Map<Long, Map<Long, String>> queryPriceRestrictions(Collection<Long> productIds,
+                                                                 Collection<Long> salesOrgIds) {
+        Map<Long, Map<Long, String>> prices = new HashMap<>();
+        if (productIds.isEmpty() || salesOrgIds.isEmpty()) {
+            return prices;
+        }
+        List<Long> products = new ArrayList<>(new LinkedHashSet<>(productIds));
+        String orgs = SapReferenceQuery.joinIds(new LinkedHashSet<>(salesOrgIds));
+        try {
+            for (int from = 0; from < products.size(); from += QUERY_BATCH_SIZE) {
+                List<Long> part = products.subList(from, Math.min(from + QUERY_BATCH_SIZE, products.size()));
+                String sql = "SELECT id, product__c, salesOrg__c, priceRestriction__c FROM productOrg__c"
+                        + " WHERE product__c IN (" + SapReferenceQuery.joinIds(part) + ")"
+                        + " AND salesOrg__c IN (" + orgs + ")"
+                        + " AND (distriStatus__c IS NULL OR distriStatus__c = '') ORDER BY id";
+                for (int offset = 0; ; offset += PRODUCT_ORG_PAGE_SIZE) {
+                    String pageSql = sql + " LIMIT " + offset + ", " + PRODUCT_ORG_PAGE_SIZE;
+                    logger.debug(tag() + " attr8 产品销售组织查询: " + pageSql);
+                    JSONArray rows = extractRecords(JSON.parseObject(InternalXoql.request(pageSql)));
+                    if (rows == null) {
+                        throw new IllegalStateException("产品销售组织查询响应缺少 records");
+                    }
+                    for (int i = 0; i < rows.size(); i++) {
+                        JSONObject row = rows.getJSONObject(i);
+                        Long productId = JsonValues.readLookupId(row, "product__c");
+                        Long salesOrgId = JsonValues.readLookupId(row, "salesOrg__c");
+                        if (productId == null || salesOrgId == null) {
+                            continue;
+                        }
+                        Map<Long, String> byProduct = prices.computeIfAbsent(salesOrgId, id -> new HashMap<>());
+                        if (!byProduct.containsKey(productId)) {
+                            byProduct.put(productId, row.getString("priceRestriction__c"));
+                        }
+                    }
+                    if (rows.size() < PRODUCT_ORG_PAGE_SIZE) {
+                        break;
+                    }
+                }
+            }
+            int matched = prices.values().stream().mapToInt(Map::size).sum();
+            logger.info(tag() + " attr8 预查询完成: 产品数=" + products.size() + ", 命中组合数=" + matched);
+            return prices;
+        } catch (Exception e) {
+            logger.error(tag() + " attr8 产品销售组织查询失败，跳过 attr8 写入", e);
+            return null;
+        }
+    }
+
     /** 报文里有值则记一条 info 日志（查问题用，不打印每条全量报文） */
     protected void logIfPresent(JSONObject o, String sapField, String label) {
         String v = trimToNull(asString(o, sapField));
@@ -280,15 +350,19 @@ public abstract class SapPushBaseApi {
 
     /**
      * 把报文里的地址分散字段拼成一行文本。
-     * <p>取 SHIPTONAME / ADDRESSLINE1~5 / CITY / STATEPROVREGION / POSTALCODE / COUNTRYCODE，
-     * 非空项用空格连接；全空返回 null（调用方据此不赋值）。</p>
+     * <p>送达方客户号兼容 CUSTOMERID 和 ITEMCUSTOMERID，其余地址字段按顺序用空格连接。
+     * 全空时返回 null。</p>
      */
     protected String buildAddress(JSONObject o) {
+        return buildAddress(o, itemCustomerCode(o));
+    }
+
+    protected String buildAddress(JSONObject o, String customerCode) {
         if (o == null) {
             return null;
         }
         String[] parts = {
-                asString(o, "SHIPTONAME"), asString(o, "ADDRESSLINE1"), asString(o, "ADDRESSLINE2"),
+                normalizeKunnr(customerCode), asString(o, "SHIPTONAME"), asString(o, "ADDRESSLINE1"), asString(o, "ADDRESSLINE2"),
                 asString(o, "ADDRESSLINE3"), asString(o, "ADDRESSLINE4"), asString(o, "ADDRESSLINE5"),
                 asString(o, "CITY"), asString(o, "STATEPROVREGION"), asString(o, "POSTALCODE"),
                 asString(o, "COUNTRYCODE")

@@ -12,6 +12,8 @@ import other.xsy.myse.apis.*;
 
 /** 报文解析与实体构造；保持原接口处理顺序与异常规则。 */
 final class OrderPushMapper extends OrderPushSupport {
+    private static final int LINE_STATUS_FULLY_REJECTED = 7;
+
     private final OrderPushService context;
 
     OrderPushMapper(OrderPushService context) {
@@ -47,44 +49,35 @@ final class OrderPushMapper extends OrderPushSupport {
 
         o.setOrderNumberAutoGenerate__c(doc.orderNumber);
 
-        if (userName != null) {
-            o.setUserName__c(userName);
-
-        }
+        o.setUserName__c(userName);
 
         // 报价单（VGBEL=前置凭证号，即源报价单号）→ quotation__c（lookup quote__c，按 quoteNumberAutoGenerate__c 反查）
         String vgbel = trimToNull(asString(hdr, "VGBEL"));
-        if (vgbel != null) {
-            // 报价单号文本（qtText__c）：不管查不查得到报价单，都先记录报价单号（期初/反查不到时保留追溯），
-            // 后续刷数据再回填关联。字段为老板新增，model.jar 无 setter，用 setAttribute 写入。
-            o.setAttribute("qtText__c", vgbel);
-            JSONObject quote = quoteMap == null ? null : quoteMap.get(vgbel);
-            Long quoteId = quote == null ? null : quote.getLong("id");
-            if (quoteId != null) {
-                o.setQuotation__c(quoteId);
-                // 负责人沿用源报价单负责人（预查已带出 ownerId，不再逐条 get）
-                Long quoteOwnerId = quote.getLong("ownerId");
-                if (quoteOwnerId != null) {
-                    o.setOwnerId(quoteOwnerId);
-                }
-                // 源报价单 id 暂存到 doc：此时订单尚未落库、o.getId() 为空，
-                // relevantOrder__c 要等订单写入拿到 id 后再回写（见 writeBackSourceQuotes）
-                doc.sourceQuoteId = quoteId;
-                doc.verifierName = userName;
-                // 报价单已有的验证人：有值 → 报价单保持不动，订单创建人改用它（老板 2026-10-23 口径）
-                String quoteVerifier = trimToNull(quote.getString("verifier__c"));
-                if (quoteVerifier != null) {
-                    doc.sourceQuoteVerifier = quoteVerifier;
-                    // 创建人只在「新单」或「库里创建人为空」时写，与本接口既有规则一致
-                    if (!isUpdate || StringUtils.isBlank(existing.getString("creator__c"))) {
-                        o.setCreator__c(quoteVerifier);
-                    }
-                    logger.info(TAG + " 源报价单已有验证人，订单创建人沿用之: orderNumber=" + doc.orderNumber
-                            + ", quoteId=" + quoteId + ", verifier=" + quoteVerifier);
-                }
-            } else {
-                logger.info(TAG + " 未找到源报价单 quote__c: quoteNumberAutoGenerate__c=" + vgbel + "（VGBEL，仅不关联）");
+        // 保留 SAP 报价号文本用于追溯，关联值随本次报文重新解析。
+        o.setAttribute("qtText__c", vgbel);
+        JSONObject quote = vgbel == null || quoteMap == null ? null : quoteMap.get(vgbel);
+        Long quoteId = quote == null ? null : quote.getLong("id");
+        o.setQuotation__c(quoteId);
+        if (quoteId != null) {
+            // 负责人沿用源报价单负责人。
+            Long quoteOwnerId = quote.getLong("ownerId");
+            if (quoteOwnerId != null) {
+                o.setOwnerId(quoteOwnerId);
             }
+            // relevantOrder__c 等订单写入拿到 ID 后回写。
+            doc.sourceQuoteId = quoteId;
+            doc.verifierName = userName;
+            String quoteVerifier = trimToNull(quote.getString("verifier__c"));
+            if (quoteVerifier != null) {
+                doc.sourceQuoteVerifier = quoteVerifier;
+                if (!isUpdate || StringUtils.isBlank(existing.getString("creator__c"))) {
+                    o.setCreator__c(quoteVerifier);
+                }
+                logger.info(TAG + " 源报价单已有验证人: orderNumber=" + doc.orderNumber
+                        + ", quoteId=" + quoteId + ", verifier=" + quoteVerifier);
+            }
+        } else if (vgbel != null) {
+            logger.info(TAG + " 未找到源报价单 quote__c: quoteNumberAutoGenerate__c=" + vgbel + "（VGBEL，仅存文本）");
         }
 
         // 凭证编号（根 E_DOCNUMBER，文本字段直接存）
@@ -92,133 +85,75 @@ final class OrderPushMapper extends OrderPushSupport {
         if (docNum == null) {
             docNum = trimToNull(asString(hdr, "E_DOCNUMBER"));
         }
-        if (docNum != null) {
-            o.setE_Docnumber__c(docNum);
+        o.setE_Docnumber__c(docNum);
+
+        // 销售组织（E_BUKRS 原值及 CRM 关联）。
+        o.setE_Bukrs__c(doc.bukrs);
+        Long saleOrgId = doc.bukrs == null ? null : saleOrgMap.get(doc.bukrs);
+        o.setSaleOrg__c(saleOrgId);
+        if (doc.bukrs != null && saleOrgId == null) {
+            logger.warn(TAG + " 未找到销售组织 saleorg__c: companyCode__c=" + doc.bukrs);
         }
 
-        // 销售组织（根 E_BUKRS，文本字段直接存 + 按 companyCode__c 反查 saleorg__c → saleOrg__c）
-        if (doc.bukrs != null) {
-            o.setE_Bukrs__c(doc.bukrs);
-            Long saleOrgId = saleOrgMap.get(doc.bukrs);
-            if (saleOrgId != null) {
-                o.setSaleOrg__c(saleOrgId);
-            } else {
-                logger.warn(TAG + " 未找到销售组织 saleorg__c: companyCode__c=" + doc.bukrs + "（E_BUKRS），saleOrg__c 不赋值");
-            }
-        }
-
-        // 账户：按 SAP 售达方客户号 PURCHASERID → account.kunnr__c 反查 account.id
+        // 售达方缺失时兼容历史报文从 CUSTOMERID 读取。
         String purchaser = trimToNull(asString(hdr, "PURCHASERID"));
-        if (purchaser == null) {
-            purchaser = trimToNull(asString(hdr, "CUSTOMERID"));
-        }
-        Long accountId = null;
-        if (purchaser != null) {
-            accountId = accountMap.get(normalizeKunnr(purchaser));
-            if (accountId != null) {
-                o.setPurchaseId__c(accountId);
-                doc.accountId = accountId;   // 明细关联发货地址复用
-            } else {
-                logger.warn(TAG + " 未找到账户 account: kunnr__c=" + purchaser);
-            }
-        }
-
-        // 发货地址：送达方 CUSTOMERID + 售达方账户 → shipToParty__c(purchaseId__c + kunnr__c) → shipTo__c
         String shipToCode = trimToNull(asString(hdr, "CUSTOMERID"));
-        if (shipToCode != null && accountId != null) {
-            Long shipToId = shipToMap == null ? null : shipToMap.get(shipToKey(accountId, shipToCode));
-            if (shipToId != null) {
-                o.setShipTo__c(shipToId);
-            } else {
-                logger.warn(TAG + " 未找到发货地址 shipToParty__c: purchaseId__c=" + accountId
-                        + " kunnr__c=" + shipToCode + "（CUSTOMERID），shipTo__c 不赋值");
-            }
+        if (!hdr.containsKey("PURCHASERID")) {
+            purchaser = shipToCode;
+        }
+        Long accountId = purchaser == null ? null : accountMap.get(normalizeKunnr(purchaser));
+        o.setPurchaseId__c(accountId);
+        doc.accountId = accountId;
+        if (purchaser != null && accountId == null) {
+            logger.warn(TAG + " 未找到账户 account: kunnr__c=" + purchaser);
+        }
+        Long shipToId = shipToCode == null || accountId == null || shipToMap == null ? null
+                : shipToMap.get(shipToKey(accountId, shipToCode));
+        o.setShipTo__c(shipToId);
+        if (shipToCode != null && accountId != null && shipToId == null) {
+            logger.warn(TAG + " 未找到发货地址 shipToParty__c: purchaseId__c=" + accountId + ", kunnr__c=" + shipToCode);
+        }
+        Long shipToAccountId = shipToCode == null ? null : accountMap.get(normalizeKunnr(shipToCode));
+        o.setShipToCode__c(shipToAccountId);
+        if (shipToCode != null && shipToAccountId == null) {
+            logger.warn(TAG + " 未找到送达方账户 account: kunnr__c=" + shipToCode);
         }
 
-        // 送达方账户：CUSTOMERID（送达方客户号）→ account.kunnr__c 反查 account.id → shipToCode__c（lookup account）
-        if (shipToCode != null) {
-            Long shipToAccountId = accountMap == null ? null : accountMap.get(normalizeKunnr(shipToCode));
-            if (shipToAccountId != null) {
-                o.setShipToCode__c(shipToAccountId);
-            } else {
-                logger.warn(TAG + " 未找到送达方账户 account: kunnr__c=" + shipToCode
-                        + "（CUSTOMERID），shipToCode__c 不赋值");
-            }
-        }
-
-        // 采购编号
         String po = trimToNull(asString(hdr, "PURCHASEORDER"));
-        String customerPO=trimToNull(asString(hdr, "CUSTOMER_PO"));
         String pmsFlag = trimToNull(asString(hdr, "BSTZD"));
-        if (pmsFlag!=null) {
-            o.setPmsFlag__c(pmsFlag);
-        }
-        if (po != null) {
-            if("ESPA".equals(pmsFlag)) { //是特价申请单
-                o.setPmsId__c(po);
-                o.setPurchaseOrder__c(customerPO);
-                // 特价申请单：记录标志 + 特价申请单号，落库后回写特价申请单关联
-                doc.pmsFlag = pmsFlag;
-                doc.pmsId = po;
-            }else{
-                o.setPurchaseOrder__c(po);
-            }
-        }
+        boolean specialPrice = "ESPA".equals(pmsFlag);
+        doc.pmsFlag = pmsFlag;
+        doc.pmsId = specialPrice ? po : null;
+        o.setPmsFlag__c(pmsFlag);
+        o.setPmsId__c(doc.pmsId);
+        o.setPurchaseOrder__c(specialPrice ? trimToNull(asString(hdr, "CUSTOMER_PO")) : po);
+        o.setRequireDeliverydate__c(parseDate(asString(hdr, "REQUIREDELIVERYDATE")));
 
-        // 期望发货日期（REQUIREDELIVERYDATE → requireDeliverydate__c）
-        Long rddHdr = parseDate(asString(hdr, "REQUIREDELIVERYDATE"));
-        if (rddHdr != null) {
-            o.setRequireDeliverydate__c(rddHdr);
-        }
-
-        // 信用状态（CREDITSTATUS→crediStatus__c 选项码；SAP 值=选项 label，如 OverNonDP→3）
         String credit = trimToNull(asString(hdr, "CREDITSTATUS"));
-        if (credit != null) {
-            Integer code = mapCreditStatus(credit);
-            if (code != null) {
-                o.setCrediStatus__c(code);
-            } else {
-                logger.warn(TAG + " 未识别信用状态 CREDITSTATUS=" + credit + "，跳过");
-            }
+        Integer creditCode = mapCreditStatus(credit);
+        o.setCrediStatus__c(creditCode);
+        if (credit != null && creditCode == null) {
+            logger.warn(TAG + " 未识别信用状态 CREDITSTATUS=" + credit);
         }
-
-        // 订单状态（SAP 传 orderStatus__c 的 optionApiKey，如 O/I/F；运行时从 CRM 元数据换取 optionCode）
         String orderStatus = trimToNull(asString(hdr, "ORDERSTATUS"));
-        if (orderStatus != null) {
-            Integer code = orderStatusOpts == null ? null : orderStatusOpts.get(orderStatus);
-            if (code != null) {
-                o.setOrderStatus__c(code);
-            } else {
-                logger.warn(TAG + " 未识别订单状态 ORDERSTATUS=" + orderStatus + "，跳过");
-            }
+        Integer orderStatusCode = orderStatus == null || orderStatusOpts == null ? null : orderStatusOpts.get(orderStatus);
+        o.setOrderStatus__c(orderStatusCode);
+        if (orderStatus != null && orderStatusCode == null) {
+            logger.warn(TAG + " 未识别订单状态 ORDERSTATUS=" + orderStatus);
         }
 
-        // 整单金额（含税）：TOTALPRICE → totalPrice__c（文本字段，存清洗后数值串）
+        // TOTALPRICE 为文本字段，保留原有清洗后的数值格式。
         Double total = parseDouble(asString(hdr, "TOTALPRICE"));
-        if (total != null) {
-            o.setTotalPrice__c(String.valueOf(total));
-        }
-        // 含附加费整单金额（CRM 无对应字段，仅日志）
+        o.setTotalPrice__c(total == null ? null : String.valueOf(total));
         Double totalWith = parseDouble(asString(hdr, "TOTALAMOUNTWITHSURCHARGE"));
         if (totalWith != null) {
             logger.info(TAG + " TOTALAMOUNTWITHSURCHARGE=" + totalWith + "（CRM 无对应字段，仅日志）");
         }
-        //项目名称
-        String projectName=asString(hdr, "PROJECTNAME");
-        if (total != null) {
-            o.setProjectName__c(projectName);
-        }
-        // 发货地址（SHIPTONAME/ADDRESSLINE1~5/CITY/STATEPROVREGION/POSTALCODE/COUNTRYCODE）
-        String ship = buildAddress(hdr);
-        if (ship != null) {
-            o.setShipToAddress__c(ship);
-        }
-
-        // SAP 业务标识（文本字段，原样存 SAP 值）
-        // MODIFIABLE（订单-是否可以修改日期）→ order__c.modifiable__c
-        setIfPresent(o, asString(hdr, "MODIFIABLE"), MODIFIABLE_FIELD_ORDER, doc);
-        // ADRESS_MODIFIABLE（订单-是否可以修改地址）→ order__c.adress_Modifiable__c
-        setIfPresent(o, asString(hdr, "ADRESS_MODIFIABLE"), ADRESS_MODIFIABLE_FIELD_ORDER, doc);
+        String projectName = trimToNull(asString(hdr, "PROJECTNAME"));
+        o.setProjectName__c(projectName != null ? projectName : trimToNull(asString(hdr, "CASENAME")));
+        o.setShipToAddress__c(buildAddress(hdr));
+        setSapFlag(o, asString(hdr, "MODIFIABLE"), MODIFIABLE_FIELD_ORDER, doc, null);
+        setSapFlag(o, asString(hdr, "ADRESS_MODIFIABLE"), ADRESS_MODIFIABLE_FIELD_ORDER, doc, null);
 
         // 返回信息 E_RES_ORDERS_LINE.RETURNMESSAGE（如"正确"）：order__c 无对应字段，仅记日志
         if (doc.returnMsg != null) {
@@ -232,7 +167,7 @@ final class OrderPushMapper extends OrderPushSupport {
     }
 
     PendingDetail buildDetail(Doc doc, JSONObject item, Map<Integer, ExistingDetail> existingByPos,
-                                      Map<String, Long> productMap, JSONObject existingOrder,
+                                      Map<String, Long> productMap, Map<Long, String> priceRestrictions, JSONObject existingOrder,
                                       Map<String, Integer> lineStatusOpts, Map<Integer, String> lineStatusLabels,
                                       List<MessageCenter__c> notifications, Map<String, Long> shipToMap,
                                       Map<String, String> shippingPointDescMap) {
@@ -264,44 +199,61 @@ final class OrderPushMapper extends OrderPushSupport {
         }
         // 订货号（CATALOGNUMBER）→ catelogNumber__c（lookup product，按 productCode__c 反查）
         String matNo = trimToNull(asString(item, "CATALOGNUMBER"));
-        if (matNo != null) {
-            Long productId = productMap.get(matNo);
-            if (productId != null) {
-                d.setCatelogNumber__c(productId);
-            } else {
-                logger.warn(TAG + " 未找到产品 product: productCode__c=" + matNo);
-            }
+        Long productId = matNo == null ? null : productMap.get(matNo);
+        d.setCatelogNumber__c(productId);
+        if (priceRestrictions != null) {
+            d.setAttribute("attr8__c", priceRestrictions.get(productId));
         }
+        if (matNo != null && productId == null) {
+            logger.warn(TAG + " 未找到产品 product: productCode__c=" + matNo);
+        }
+
+        // SAP BOM 单选项：S=1（父项），I=2（子项）。
+        String bom = trimToNull(asString(item, "BOM"));
+        Integer bomCode = null;
+        if ("S".equalsIgnoreCase(bom)) {
+            bomCode = 1;
+        } else if ("I".equalsIgnoreCase(bom)) {
+            bomCode = 2;
+        } else if (bom != null) {
+            logger.warn(TAG + " 未识别明细 BOM: orderNumber=" + doc.orderNumber + ", 行号=" + pos + ", BOM=" + bom);
+        }
+        d.setBom__c(bomCode);
 
         // 通知接收方：账户取库里订单的 purchaseId__c（新单则取本次落库值），负责人取库里订单 ownerId
         Long accountId = existingOrder == null ? null : existingOrder.getLong("purchaseId__c");
         Long ownerId = existingOrder == null ? null : existingOrder.getLong("ownerId");
 
-        // 订单行状态（SAP 传 lineItemStatus__c 的 optionApiKey；运行时从 CRM 元数据换取 optionCode）
+        // 有拒绝原因时状态以全部拒单为准，其余按 SAP 状态映射。
+        String rejectionReason = trimToNull(asString(item, "ABGRU"));
+        d.setAbgru__c(rejectionReason);
         String lineStatus = trimToNull(asString(item, "LINEITEMSTATUS"));
-        if (lineStatus != null) {
-            Integer code = lineStatusOpts == null ? null : lineStatusOpts.get(lineStatus);
-            if (code != null) {
-                d.setLineItemStatus__c(code);
-                if (isUpdate && Boolean.TRUE.equals(existing.subscribe__c)
-                        && existing.lineItemStatus__c != null && !existing.lineItemStatus__c.equals(code)) {
-                    String oldLabel = lineStatusLabels == null ? null : lineStatusLabels.get(existing.lineItemStatus__c);
-                    String newLabel = lineStatusLabels == null ? null : lineStatusLabels.get(code);
-                    notifications.add(newNotification("【订阅通知】订单行状态发送变更",
-                            "【订阅】订单行:" + doc.orderNumber + "/" + posKey + ",状态从"
-                                    + (oldLabel != null ? oldLabel : existing.lineItemStatus__c) + "变更为"
-                                    + (newLabel != null ? newLabel : code),
-                            accountId, ownerId, doc.orderNumber, "order__c",2));
-                }
-            } else {
-                logger.warn(TAG + " 未识别订单行状态 LINEITEMSTATUS=" + lineStatus + "，跳过");
+        Integer code = lineStatus == null || lineStatusOpts == null ? null : lineStatusOpts.get(lineStatus);
+        if (rejectionReason != null) {
+            code = LINE_STATUS_FULLY_REJECTED;
+            logger.info(TAG + " 订单行判定为全部拒单 orderNumber=" + doc.orderNumber + ", 行号=" + pos
+                    + ", ABGRU=" + rejectionReason + ", LINEITEMSTATUS=" + lineStatus);
+        } else if (lineStatus != null && code == null) {
+            logger.warn(TAG + " 未识别订单行状态 LINEITEMSTATUS=" + lineStatus);
+        }
+        d.setLineItemStatus__c(code);
+        if (code != null && isUpdate
+                && existing.lineItemStatus__c != null && !existing.lineItemStatus__c.equals(code)) {
+            String oldLabel = lineStatusLabels == null ? null : lineStatusLabels.get(existing.lineItemStatus__c);
+            String newLabel = lineStatusLabels == null ? null : lineStatusLabels.get(code);
+            if (newLabel == null && code == LINE_STATUS_FULLY_REJECTED) {
+                newLabel = "全部拒单";
             }
+            pd.subscribedStatusChange = "【订阅】订单行:" + doc.orderNumber + "/" + posKey + ",状态从"
+                    + (oldLabel != null ? oldLabel : existing.lineItemStatus__c) + "变更为"
+                    + (newLabel != null ? newLabel : code);
         }
 
         // 期望发货日期（COMMITTEDDATE/EDATU → requestedDeliveryDate__c）
         // 变更检测：仅当该行已存在且库里原日期非空、且与本次 SAP 日期不同时，备份旧值并通知
         Long rdd = parseDate(asString(item, "EDATU"));
         pd.rdd = rdd;
+        d.setRequestedDeliveryDate__c(rdd);
         if (rdd != null) {
             Long oldDate = existing != null ? existing.requestedDeliveryDate : null;
             if (oldDate != null && !oldDate.equals(rdd)) {
@@ -315,143 +267,94 @@ final class OrderPushMapper extends OrderPushSupport {
                             + ", " + formatDate(oldDate) + " → " + formatDate(rdd));
                 }
             }
-            // 库里原日期为空（首次下发）时无"旧日期"可备份，不视为变更、不通知
-            d.setRequestedDeliveryDate__c(rdd);
         }
 
         // 数量（QUANTITY → quantity__c，整型）
         Double qty = parseDouble(asString(item, "QUANTITY"));
-        if (qty != null) {
-            d.setQuantity__c(qty.longValue());
-        }
+        d.setQuantity__c(qty == null ? null : qty.longValue());
         // 未交货数量（BACKORDEREDQUANTITY → backOrderedQuantity__c，文本）
         String backOrder = trimToNull(asString(item, "BACKORDEREDQUANTITY"));
-        if (backOrder != null) {
-            d.setBackOrderedQuantity__c(backOrder);
-        }
+        d.setBackOrderedQuantity__c(backOrder);
         // 已发货数量（SHIPPEDQUANTITY → shippedQuantity__c，整型）
         Double shipped = parseDouble(asString(item, "SHIPPEDQUANTITY"));
-        if (shipped != null) {
-            d.setShippedQuantity__c(shipped.longValue());
-        }
+        d.setShippedQuantity__c(shipped == null ? null : shipped.longValue());
 
         // 列表价(含税)：PROFILEPRICE → unitnetprice__c
         Double listPrice = parseDouble(asString(item, "PROFILEPRICE"));
-        if (listPrice != null) {
-            d.setUnitnetprice__c(listPrice);
-        }
+        d.setUnitnetprice__c(listPrice);
         // 折扣后单价(含税)：UNITNETPRICE → profilePrice__c
         Double unitNetPrice = parseDouble(asString(item, "UNITNETPRICE"));
-        if (unitNetPrice != null) {
-            d.setProfilePrice__c(unitNetPrice);
-        }
+        d.setProfilePrice__c(unitNetPrice);
         // 折扣后总价合计(含税)：EXTENDEDPROFILEPRICE → extendedProfilePrice__c
         Double ext = parseDouble(asString(item, "EXTENDEDPROFILEPRICE"));
-        if (ext != null) {
-            d.setExtendedProfilePrice__c(ext);
-        }
+        d.setExtendedProfilePrice__c(ext);
         // 折扣（下浮点）：GLOBALDISCOUNT → discountPercentage__c（直接存 SAP 下浮点原值，如 47.50）
         Double disc = parseDouble(asString(item, "DISCOUNTPERCENTAGE"));
-        if (disc != null) {
-            d.setDiscountPercentage__c(disc);
-        }
+        d.setDiscountPercentage__c(disc);
         // 销售单位：SALES_UNIT → sales_Unit__c（本订单对象为【文本】字段，直接存原始值如 "PC"）
         String salesUnit = trimToNull(asString(item, "SALES_UNIT"));
-        if (salesUnit != null) {
-            d.setSales_Unit__c(salesUnit);
-        }
+        d.setSales_Unit__c(salesUnit);
         //量够下浮/库存折扣（下浮点）
         Double disc03a = parseDouble(asString(item, "DISCOUNTK03A"));
-        if (disc03a != null) {
-            d.setDiscountk03c__c(disc03a);
-        }
+        d.setDiscountk03c__c(disc03a);
         //订单直降（下浮点）
         Double disc03b = parseDouble(asString(item, "DISCOUNTK03B"));
-        if (disc03b != null) {
-            d.setDiscountk03b__c(disc03b);
-        }
+        d.setDiscountk03b__c(disc03b);
         //年奖抵扣金额	YEARLYDISCOUNT
         Double yearlydiscount = parseDouble(asString(item, "YEARLYDISCOUNT"));
-        if (yearlydiscount != null) {
-            d.setYearlyDiscount__c(yearlydiscount);
-        }
+        d.setYearlyDiscount__c(yearlydiscount);
         //季度抵扣金额	QUARTYBONUSDIS2
         Double monthlydiscount = parseDouble(asString(item, "MONTHLYDISCOUNT"));
-        if (monthlydiscount != null) {
-            d.setQuartyBonusdis2__c(monthlydiscount);
-        }
+        d.setQuartyBonusdis2__c(monthlydiscount);
         //月度抵扣金额	PCP_BONUS
         Double pcpBonus = parseDouble(asString(item, "PCP_BONUS"));
-        if (pcpBonus != null) {
-            d.setMonthlyDiscount__c(pcpBonus);
-        }
+        d.setMonthlyDiscount__c(pcpBonus);
+        //库存属性
+        String flag = asString(item, "COMMERCIAL_FLAG");
+        d.setInventoryAttribute__c(flag);
 
         // 预计交货日期（PROMISEDATE → promiseDate__c
         Long promiseDate = parseDate(asString(item, "RESCHEDULEDATE"));
         pd.pd = promiseDate;
-        if (promiseDate != null) {
-            Long oldPd = existing != null ? existing.promiseDate : null;
-            if (oldPd != null && !oldPd.equals(promiseDate)) {
-                if (isUpdate && Boolean.TRUE.equals(existing.subscribe__c)) {
-                    notifications.add(newNotification("【订阅通知】预计交货日期发生变更",
-                            "【订阅】订单行:" + doc.orderNumber + "/" + posKey + " 的预计交货日期从"
-                                    + formatDate(oldPd) + "变更为" + formatDate(promiseDate),
-                            accountId, ownerId, doc.orderNumber, "order__c",2));
-                    logger.info(TAG + " 明细行预计交货日期变更: orderNumber=" + doc.orderNumber + ", 行号=" + pos
-                            + ", " + formatDate(oldPd) + " → " + formatDate(promiseDate));
-                }
-            }
-            d.setPromiseDate__c(promiseDate);
-        }
-
-        String ship = buildAddress(item);
-        if (ship != null) {
-            d.setShipToAddress__c(ship);
+        d.setPromiseDate__c(promiseDate);
+        if (isUpdate && promiseDate != null && existing.promiseDate != null && !existing.promiseDate.equals(promiseDate)) {
+            pd.subscribedPromiseDateChange = "【订阅】订单行:" + doc.orderNumber + "/" + posKey + " 的预计交货日期从"
+                    + formatDate(existing.promiseDate) + "变更为" + formatDate(promiseDate);
         }
 
         // SAP 业务标识（文本字段，原样存 SAP 值）
         // mtvfp（明细-是否有库存）→ orderDetail__c.mtvfp__c
-        setIfPresent(d, asString(item, "MTVFP"), MTVFP_FIELD_DETAIL, doc, pos);
+        setSapFlag(d, asString(item, "MTVFP"), MTVFP_FIELD_DETAIL, doc, pos);
         // MODIFIABLE（明细-是否可以修改日期）→ orderDetail__c.modifiable__c
-        setIfPresent(d, asString(item, "MODIFIABLE"), MODIFIABLE_FIELD_DETAIL, doc, pos);
+        setSapFlag(d, asString(item, "MODIFIABLE"), MODIFIABLE_FIELD_DETAIL, doc, pos);
         // ADRESS_MODIFIABLE（明细-是否可以修改地址）→ orderDetail__c.adress_Modifiable__c
-        setIfPresent(d, asString(item, "ADRESS_MODIFIABLE"), ADRESS_MODIFIABLE_FIELD_DETAIL, doc, pos);
+        setSapFlag(d, asString(item, "ADRESS_MODIFIABLE"), ADRESS_MODIFIABLE_FIELD_DETAIL, doc, pos);
 
-        // 发货地址信息：行级 CUSTOMERID（缺失回退头 CUSTOMERID）+ 售达方账户 → shipToParty__c → customerId__c
-        String itemShipToCode = trimToNull(itemCustomerCode(item));
-        if (itemShipToCode == null) {
+        // 地址与送达方关联共用客户号。明细未提供字段时回退到表头，显式空值不回退。
+        String itemShipToCode = itemCustomerCode(item);
+        if (!item.containsKey("CUSTOMERID") && !item.containsKey("ITEMCUSTOMERID")) {
             itemShipToCode = trimToNull(asString(doc.hdr, "CUSTOMERID"));
         }
-        Long detailAccountId = doc.accountId != null ? doc.accountId
-                : (existingOrder == null ? null : existingOrder.getLong("purchaseId__c"));
-        if (itemShipToCode != null && detailAccountId != null) {
-            Long shipToId = shipToMap == null ? null : shipToMap.get(shipToKey(detailAccountId, itemShipToCode));
-            if (shipToId != null) {
-                d.setCustomerId__c(shipToId);
-            } else {
-                logger.warn(TAG + " 未找到发货地址 shipToParty__c: purchaseId__c=" + detailAccountId
-                        + " kunnr__c=" + itemShipToCode + "（明细行 CUSTOMERID），customerId__c 不赋值");
-            }
+        d.setShipToAddress__c(buildAddress(item, itemShipToCode));
+        Long detailAccountId = doc.accountId;
+        Long shipToId = itemShipToCode == null || detailAccountId == null || shipToMap == null ? null
+                : shipToMap.get(shipToKey(detailAccountId, itemShipToCode));
+        d.setCustomerId__c(shipToId);
+        if (itemShipToCode != null && detailAccountId != null && shipToId == null) {
+            logger.warn(TAG + " 未找到发货地址 shipToParty__c: purchaseId__c=" + detailAccountId
+                    + " kunnr__c=" + itemShipToCode + "（明细行送达方）");
         }
-
-        d.setAbgru__c(asString(item,"ABGRU"));
 
         // 发运地点：SAP VSTEL → 发运地点(shippingPoint__c) 按名称匹配 → 存发运地点描述
         //   匹配到 → shippingPoint__c 存该发运地点的 shipToDesc__c（发运地点描述）
         //   未匹配 → 保留 SAP 原始 VSTEL 值，不丢数据
         String vstel = trimToNull(asString(item, "VSTEL"));
-        if (vstel != null) {
-            // ⚠️ 必须转大写查：queryShippingPointDescMap 的 key 是 name.toUpperCase()，
-            //    SAP 传小写（b111）时不转大写会匹配不上
-            String shipPointDesc = shippingPointDescMap == null ? null
-                    : shippingPointDescMap.get(vstel.toUpperCase());
-            if (shipPointDesc != null && !shipPointDesc.isEmpty()) {
-                d.setShippingPoint__c(shipPointDesc);
-            } else {
-                d.setShippingPoint__c(vstel);
-                logger.warn(TAG + " 发运地点未匹配到 shippingPoint__c，保留 SAP 原值: orderNumber="
-                        + doc.orderNumber + ", 行号=" + pos + ", VSTEL=" + vstel);
-            }
+        String shipPointDesc = vstel == null || shippingPointDescMap == null ? null
+                : trimToNull(shippingPointDescMap.get(vstel.toUpperCase(Locale.ROOT)));
+        d.setShippingPoint__c(shipPointDesc == null ? vstel : shipPointDesc);
+        if (vstel != null && shipPointDesc == null) {
+            logger.warn(TAG + " 发运地点未匹配到 shippingPoint__c，保留 SAP 原值: orderNumber="
+                    + doc.orderNumber + ", 行号=" + pos + ", VSTEL=" + vstel);
         }
 
         return pd;

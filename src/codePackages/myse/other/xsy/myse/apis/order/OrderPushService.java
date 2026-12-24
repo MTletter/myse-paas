@@ -16,6 +16,7 @@ public class OrderPushService extends OrderPushSupport {
     final OrderPushMapper mapper = new OrderPushMapper(this);
     final OrderPushWriter writer = new OrderPushWriter(this);
     private final OrderTransferDateNotifications transferNotifications = new OrderTransferDateNotifications(repository);
+    private final OrderSubscriptionNotifications subscriptionNotifications = new OrderSubscriptionNotifications(repository);
 
     public String execute(String body)  {
         try {
@@ -197,6 +198,7 @@ public class OrderPushService extends OrderPushSupport {
             Map<String, Long> accountMap = queryIdsByFieldIn("account", "kunnr__c", kunnrs);
             Map<String, Long> saleOrgMap = queryIdsByFieldIn("saleorg__c", "companyCode__c", bukrsSet);
             Map<String, Long> productMap = queryIdsByFieldIn("product", "productCode__c", matNos);
+            Map<Long, Map<Long, String>> pricesByOrg = queryPriceRestrictions(productMap.values(), saleOrgMap.values());
             // 发货地址：账户(PURCHASERID 反查的 account) + 送达方(CUSTOMERID) → shipToParty__c
             Map<String, Long> shipToMap = repository.queryShipToPartyIds(accountMap, shipToCodes);
 
@@ -234,7 +236,7 @@ public class OrderPushService extends OrderPushSupport {
 
             // ====== 源报价单回写（verifier + 状态=4 + relevantOrder__c）======
             // 必须放在订单写入之后：新订单此时才有 id，relevantOrder__c 需要真实订单 id
-            failCount += writer.writeBackSourceQuotes(docs);
+            failCount += writer.writeBackSourceQuotes(docs, quoteMap.values(), notifications);
 
             // ====== 特价申请单回写：订单落库拿到 id 后，把订单挂到特价申请单上 ======
             writer.writeBackSpecialOrders(docs);
@@ -260,6 +262,8 @@ public class OrderPushService extends OrderPushSupport {
                 if (doc.orderId == null || doc.dtl == null) {
                     continue;
                 }
+                Map<Long, String> priceRestrictions = pricesByOrg == null ? null
+                        : pricesByOrg.getOrDefault(saleOrgMap.get(doc.bukrs), Collections.emptyMap());
                 Map<Integer, ExistingDetail> existingByPos = existingByOrder.get(doc.orderId);
                 if (existingByPos == null) {
                     existingByPos = new HashMap<>();
@@ -274,7 +278,7 @@ public class OrderPushService extends OrderPushSupport {
                         continue;
                     }
                     try {
-                        PendingDetail pd = mapper.buildDetail(doc, item, existingByPos, productMap, existingOrder,
+                        PendingDetail pd = mapper.buildDetail(doc, item, existingByPos, productMap, priceRestrictions, existingOrder,
                                 lineStatusOpts, lineStatusLabels, notifications, shipToMap,
                                 shippingPointDescMap);
                         if (pd.d.getId() != null) {
@@ -298,6 +302,12 @@ public class OrderPushService extends OrderPushSupport {
             // ====== 批量写入明细（先 insert 后 update，分批 200），回填 id 防重复 ======
             failCount += writer.writeDetails(toInsertDetail, true, existingByOrder);
             failCount += writer.writeDetails(toUpdateDetail, false, existingByOrder);
+
+            try {
+                subscriptionNotifications.append(toUpdateDetail, notifications);
+            } catch (Exception e) {
+                logger.error(TAG + " 汇总订单行订阅通知失败", e);
+            }
 
             // ====== 汇总转单日期变更，和现有消息一起批量写入 ======
             try {

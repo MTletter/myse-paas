@@ -43,6 +43,12 @@ public class ShipToAddressApi {
 
     @RestMapping(value = "/shipto-address/list", method = RequestMethod.POST)
     public String queryShipToAddress(@RestBeanParam(name = "json") String body) {
+        String response = handleQueryShipToAddress(body);
+        logger.info("ShipToAddressApi.queryShipToAddress 出参: " + response);
+        return response;
+    }
+
+    private String handleQueryShipToAddress(String body) {
         // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑
         String guard = PermissionChangeGuard.checkPermissionChanged("ShipToAddressApi");
         if (guard != null) {

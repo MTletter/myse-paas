@@ -1,21 +1,19 @@
 package other.xsy.myse.apis.quotation;
 
-import other.xsy.myse.apis.*;
-
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
 import com.rkhd.platform.sdk.data.model.MessageCenter__c;
-import com.rkhd.platform.sdk.log.Logger;
-import com.rkhd.platform.sdk.log.LoggerFactory;
-import other.xsy.myse.utils.HttpUtil;
 import com.rkhd.platform.sdk.data.model.Quote__c;
+import com.rkhd.platform.sdk.model.OperateResult;
 import com.rkhd.platform.sdk.model.QueryResult;
+import com.rkhd.platform.sdk.service.CustomConfigService;
 import com.rkhd.platform.sdk.service.XObjectService;
+import other.xsy.myse.apis.SapPushBaseApi;
+import other.xsy.myse.utils.HttpUtil;
 import other.xsy.myse.utils.PiConfig;
 import other.xsy.myse.utils.QueryUtil;
 
-import java.util.Date;
 import java.util.Map;
 
 /**
@@ -30,15 +28,33 @@ import java.util.Map;
  * <p><b>业务说明</b>：前端传报价单对象 id + 拒绝原因，后端按 id 查 Quote__c，
  * 取 quoteNumberAutoGenerate__c 填入 SAP 入参 IV_VBELN，
  * 拒绝原因 refusalReason__c（选项序号）经选项集反查 <b>apiKey（Y1~Y4）</b>填入 IV_ABGRU，
- * 同步成功后回写报价单状态 quoteStatus__c = 5（拒单）。</p>
+ * 同步成功后回写报价单状态 quoteStatus__c = 5（拒单），并发送站内通知。</p>
  */
-public class Myse19QuotationRejectService {
+public class Myse19QuotationRejectService extends SapPushBaseApi {
 
-    private static final Logger logger = LoggerFactory.getLogger();
+    private static final String TAG = "MYSE-19";
+    private static final Integer QUOTE_STATUS_REJECTED = 5;
 
     private static  String PI_URL ;
 
     private static  String API_TOKEN;
+
+    @Override
+    protected String tag() {
+        return TAG;
+    }
+
+    @Override
+    protected Long messageCenterBusiType() {
+        try {
+            Map<String, String> config = CustomConfigService.instance().getConfigSet("entityType");
+            String value = config == null ? null : trimToNull(config.get("MessageCenter"));
+            return value == null ? null : Long.valueOf(value);
+        } catch (Exception e) {
+            logger.error(TAG + " 读取消息中心业务类型失败", e);
+            return null;
+        }
+    }
 
     /** 延迟加载 PI 配置（不在 static 块里做 SDK 查询，避免类初始化阶段类加载失败）。 */
     private static void ensureConfigLoaded() {
@@ -61,7 +77,7 @@ public class Myse19QuotationRejectService {
 
             // ===== 1) 前端仅传报价单对象 id =====
             Long quoteId = requestBody.getLong("id");
-            Integer refusalReason__c=requestBody.getInteger("refusalReason__c");
+            Integer refusalReason = requestBody.getInteger("refusalReason__c");
             if (quoteId == null) {
                 return HttpUtil.fail("PARAM_ERROR", "报价单id(id)不能为空").toJSONString();
             }
@@ -78,7 +94,7 @@ public class Myse19QuotationRejectService {
             }
 
             // ===== 3) 组装 SAP 入参（IV_ABGRU 传拒绝原因选项的 apiKey） =====
-            String abgru = resolveRefusalApiKey(refusalReason__c);
+            String abgru = resolveRefusalApiKey(refusalReason);
             JSONObject sapPayload = new JSONObject();
             sapPayload.put("IV_ABGRU", abgru);
             sapPayload.put("IV_POSNR", "");
@@ -92,13 +108,19 @@ public class Myse19QuotationRejectService {
             // ===== 4) 出站调用 SAP PI =====
             JSONObject piResponse = HttpUtil.post(PI_URL, sapPayload, API_TOKEN);
             logger.info("MYSE-19 piResponse: " + other.xsy.myse.utils.ApiLog.summary(piResponse));
-            logger.debug("MYSE-19 piResponse: " + piResponse.toJSONString());
+            logger.debug("MYSE-19 piResponse: " + piResponse);
 
             // ===== 5) 调用失败（含网关/出站异常）不更新状态 =====
             if (piResponse == null || piResponse.containsKey("error")) {
                 String errMsg = piResponse == null ? "SAP PI 返回为空" : piResponse.getString("error");
+                JSONObject result = piResponse == null ? null : piResponse.getJSONObject("RETURN");
+                JSONObject item = result == null ? null : result.getJSONObject("item");
+                String detail = item == null ? null : trimToNull(item.getString("MSG"));
+                if (detail != null) {
+                    errMsg += "," + detail;
+                }
                 logger.error("MYSE-19 SAP PI 调用失败: " + errMsg);
-                return HttpUtil.fail("OUTBOUND_ERROR", "SAP PI 调用失败: " + errMsg+","+piResponse.getJSONObject("RETURN").getJSONObject("item").getString("MSG")).toJSONString();
+                return HttpUtil.fail("OUTBOUND_ERROR", "SAP PI 调用失败: " + errMsg).toJSONString();
             }
 
             // ===== 5.5) SAP 业务失败（RETURNCODE=E）不更新状态 =====
@@ -110,17 +132,12 @@ public class Myse19QuotationRejectService {
                         (errMsg == null || errMsg.isEmpty()) ? "SAP 拒单失败" : errMsg).toJSONString();
             }
 
-            // ===== 6) 同步成功，回写报价单状态 quoteStatus__c = 5 =====
-            updateQuoteStatus(quoteId, 5,refusalReason__c);
-
-            String sql="select id from messageCenter__c where isHandle__c=2 and todoType__c=2 and messageType__c=1 and dataId__c='"+quote.getQuoteNumberAutoGenerate__c()+"'";
-            logger.info("sql:"+sql);
-            QueryResult<MessageCenter__c> res=XObjectService.instance().query(sql,true);
-            logger.info("res:"+res.getRecords());
-            if(!res.getRecords().isEmpty()){
-                MessageCenter__c upMsg=res.getRecords().get(0);
-                upMsg.setIsHandle__c(1);
-                XObjectService.instance().update(upMsg,true);
+            // 状态回写成功后关闭待确认事项，首次变为拒单时发送通知。
+            if (updateQuoteStatus(quoteId, refusalReason)) {
+                closeConfirmationTodo(vbeln);
+                if (!QUOTE_STATUS_REJECTED.equals(quote.getQuoteStatus__c())) {
+                    sendRejectionNotification(quote, vbeln);
+                }
             }
 
             return HttpUtil.success(piResponse).toJSONString();
@@ -176,23 +193,74 @@ public class Myse19QuotationRejectService {
         }
     }
 
-    /**
-     * 回写报价单状态（失败仅记日志，不影响主流程返回）。
-     */
-    private void updateQuoteStatus(Long quoteId, Integer status,Integer refusalReason__c) {
-        if (quoteId == null) {
-            return;
-        }
+    /** 回写报价单状态，返回 CRM 是否实际保存成功。 */
+    private boolean updateQuoteStatus(Long quoteId, Integer refusalReason) {
         try {
             Quote__c q = new Quote__c();
             q.setId(quoteId);
-            q.setQuoteStatus__c(status);
-            q.setStatusDate__c(new Date().getTime());
-            q.setRefusalReason__c(refusalReason__c);
-            XObjectService.instance().update(q);
-            logger.info("MYSE-19 报价单状态已回写 quoteId=" + quoteId + " quoteStatus__c=" + status);
+            q.setQuoteStatus__c(QUOTE_STATUS_REJECTED);
+            q.setStatusDate__c(System.currentTimeMillis());
+            q.setRefusalReason__c(refusalReason);
+            OperateResult result = XObjectService.instance().update(q);
+            if (result == null || !Boolean.TRUE.equals(result.getSuccess())) {
+                logger.error(TAG + " 回写报价单拒单状态失败 quoteId=" + quoteId
+                        + " err=" + (result == null ? "返回为空" : result.getErrorMessage()));
+                return false;
+            }
+            logger.info(TAG + " 报价单拒单状态已回写 quoteId=" + quoteId);
+            return true;
         } catch (Exception e) {
-            logger.error("MYSE-19 回写报价单状态失败 quoteId=" + quoteId + " status=" + status, e);
+            logger.error(TAG + " 回写报价单拒单状态异常 quoteId=" + quoteId, e);
+            return false;
+        }
+    }
+
+    private void closeConfirmationTodo(String quoteNumber) {
+        try {
+            String sql = "SELECT id FROM messageCenter__c WHERE isHandle__c = 2 AND todoType__c = 2"
+                    + " AND messageType__c = 1 AND dataId__c = '" + escape(quoteNumber) + "'";
+            logger.info(TAG + " 查询待确认待办 SQL: " + sql);
+            XObjectService service = XObjectService.instance();
+            QueryResult<MessageCenter__c> result = service.query(sql, true);
+            if (result == null || result.getRecords() == null || result.getRecords().isEmpty()) {
+                return;
+            }
+            MessageCenter__c todo = result.getRecords().get(0);
+            todo.setIsHandle__c(1);
+            OperateResult updated = service.update(todo, true);
+            logger.info(TAG + " 待确认待办处理 quoteNumber=" + quoteNumber + " messageId=" + todo.getId()
+                    + " success=" + (updated != null && Boolean.TRUE.equals(updated.getSuccess())));
+        } catch (Exception e) {
+            logger.error(TAG + " 关闭待确认待办失败 quoteNumber=" + quoteNumber, e);
+        }
+    }
+
+    private void sendRejectionNotification(Quote__c quote, String quoteNumber) {
+        Long ownerId = quote.getOwnerId();
+        Long accountId = quote.getPurchaserId__c();
+        if (ownerId == null || ownerId <= 0 || accountId == null || accountId <= 0) {
+            logger.warn(TAG + " 报价单账户或负责人缺失，跳过拒单通知 quoteId=" + quote.getId()
+                    + " accountId=" + accountId + " ownerId=" + ownerId);
+            return;
+        }
+        try {
+            MessageCenter__c message = newNotification("【通知】报价单已拒单",
+                    "报价单 " + quoteNumber + " 已拒单。", accountId, ownerId, quoteNumber, "quote__c",
+                    QuotationPushSupport.MSG_STATUS_CHANGED);
+            if (message.getEntityType() == null) {
+                logger.warn(TAG + " 未配置消息中心业务类型，跳过拒单通知 quoteId=" + quote.getId());
+                return;
+            }
+            OperateResult result = XObjectService.instance().insert(message, true);
+            if (result == null || !Boolean.TRUE.equals(result.getSuccess())) {
+                logger.error(TAG + " 拒单通知写入失败 quoteId=" + quote.getId() + " ownerId=" + ownerId
+                        + " err=" + (result == null ? "返回为空" : result.getErrorMessage()));
+                return;
+            }
+            logger.info(TAG + " 拒单通知已发送 quoteId=" + quote.getId() + " ownerId=" + ownerId
+                    + " messageId=" + result.getDataId());
+        } catch (Exception e) {
+            logger.error(TAG + " 写入拒单通知异常 quoteId=" + quote.getId(), e);
         }
     }
 }

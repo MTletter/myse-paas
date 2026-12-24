@@ -76,14 +76,14 @@ public class RoleDefPermissionsApi extends UserPermissionBaseApi {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑
             String guard = checkPermissionChanged(TAG);
             if (guard != null) {
-                return guard;
+                return logOut(TAG, guard);
             }
             resp = doPermissions(body);
         } catch (Exception e) {
             logger.error(TAG + " 处理异常: " + e.getMessage(), e);
             resp = HttpUtil.fail("INTERNAL_ERROR", e.getMessage()).toJSONString();
         }
-        // 权限点列表是全量 roleDes__c，出参只打条数，不打全量
+        // 记录权限点数量和耗时
         boolean ok = false;
         int count = 0;
         try {
@@ -96,7 +96,7 @@ public class RoleDefPermissionsApi extends UserPermissionBaseApi {
             // 出参解析失败不影响业务，仅日志少打条数
         }
         logOutList(TAG, ok, count, startTs);
-        return resp;
+        return logOut(TAG, resp);
     }
 
     /** 业务逻辑（异常统一冒泡到 {@link #permissions(String)} 兜底，本方法不重复打异常日志） */
@@ -224,7 +224,7 @@ public class RoleDefPermissionsApi extends UserPermissionBaseApi {
                 }
 
                 if (!desIds.isEmpty()) {
-                    String desSql = "SELECT id, name FROM roleDes__c WHERE id IN ("
+                    String desSql = "SELECT id, name,id__c FROM roleDes__c WHERE id IN ("
                             + StringUtils.join(desIds, ",") + ")";
                     QueryResult<JSONObject> desRt = queryWithLog(TAG, "roleDes__c", desSql);
                     if (desRt != null && desRt.getRecords() != null) {
@@ -241,6 +241,7 @@ public class RoleDefPermissionsApi extends UserPermissionBaseApi {
                             JSONObject item = new JSONObject();
                             item.put("desId", desId);
                             item.put("desName", record.getString("name"));
+                            item.put("id__c",record.getString("id__c"));
                             item.put("checked", checked);
                             permissions.add(item);
                         }

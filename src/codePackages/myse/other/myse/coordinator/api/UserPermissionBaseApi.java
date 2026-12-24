@@ -25,7 +25,7 @@ import java.util.*;
  * <p><b>日志规范（全 coordinator 包统一，子类照此执行）：</b>
  * <ol>
  *   <li>入参一条：入口处 {@code logIn(TAG, body)}，打原始 body，不打解析后的中间对象；</li>
- *   <li>出参一条：出口处 {@code logOut(TAG, resp)}（列表类用 {@code logOutList} 只打条数）；</li>
+ *   <li>接口出口统一使用 {@code logOut(TAG, resp)} 打印完整响应；列表类另外记录数量及耗时；</li>
  *   <li>每次 XOQL：统一走 {@code queryWithLog(TAG, desc, sql)}，执行前打 SQL、执行后打条数；</li>
  *   <li>异常：统一 {@code logger.error(TAG + " xxx失败: " + e.getMessage(), e)}，不打 printStackTrace；</li>
  *   <li>不打：中间过程对象（entity.toString() / rt.getRecords()）、不打全量记录。</li>
@@ -146,50 +146,6 @@ public abstract class UserPermissionBaseApi {
             logger.error(tag + " 标记权限变更失败（该用户可能收不到变更通知）, userId=" + userId, e);
             return false;
         }
-    }
-
-    /**
-     * 标记某账户下所有用户的权限已发生变化
-     * （角色功能权限是账户级配置，改动会影响该账户下所有拥有该角色的用户）。
-     *
-     * @param tag       调用方 TAG
-     * @param accountId 账户 id
-     * @return 标记成功的用户数
-     */
-    protected int markPermissionChangedForAccount(String tag, String accountId) {
-        if (accountId == null || accountId.trim().isEmpty()) {
-            return 0;
-        }
-        int n = 0;
-        try {
-            Set<Long> userIds = queryUserIdsByAccount(accountId.trim());
-            for (Long uid : userIds) {
-                if (markPermissionChanged(tag, uid)) {
-                    n++;
-                }
-            }
-            logger.info(tag + " 已标记账户权限变更, accountId=" + accountId + ", 标记用户数=" + n);
-        } catch (Exception e) {
-            logger.error(tag + " 标记账户权限变更失败, accountId=" + accountId, e);
-        }
-        return n;
-    }
-
-    /** 查某账户下所有拥有用户角色的用户 id（用于批量打变更标记） */
-    protected Set<Long> queryUserIdsByAccount(String accountId) {
-        Set<Long> ids = new LinkedHashSet<Long>();
-        String sql = "SELECT DISTINCT user__c FROM userRole__c WHERE purchaseId__c = '"
-                + escapeSql(accountId) + "'";
-        QueryResult<JSONObject> rt = queryWithLog(TAG_BASE, "userRole__c(账户下用户)", sql);
-        if (rt != null && rt.getRecords() != null) {
-            for (JSONObject o : rt.getRecords()) {
-                Long uid = toLong(o.get("user__c"));
-                if (uid != null) {
-                    ids.add(uid);
-                }
-            }
-        }
-        return ids;
     }
 
     /**
@@ -491,14 +447,15 @@ public abstract class UserPermissionBaseApi {
     }
 
     /**
-     * 出参日志：在接口出口处调用一次，成功失败都打（返回体较小的接口用这个）。
+     * 接口出口日志：打印完整响应，并原样返回。
      */
-    protected void logOut(String tag, String resp) {
+    protected String logOut(String tag, String resp) {
         logger.info(tag + " 出参: " + resp);
+        return resp;
     }
 
     /**
-     * 列表类接口出参日志：只打「是否成功 + 返回条数 + 耗时」，不打全量 list（避免日志膨胀）。
+     * 列表类接口统计日志：记录是否成功、返回条数和耗时。
      *
      * @param tag     业务标识
      * @param ok      是否成功
@@ -506,7 +463,7 @@ public abstract class UserPermissionBaseApi {
      * @param startTs 接口开始时间戳（System.currentTimeMillis()）
      */
     protected void logOutList(String tag, boolean ok, int count, long startTs) {
-        logger.info(tag + " 出参: success=" + ok + " 返回 " + count + " 条"
+        logger.info(tag + " 返回统计: success=" + ok + " 返回 " + count + " 条"
                 + " 耗时=" + (System.currentTimeMillis() - startTs) + "ms");
     }
 

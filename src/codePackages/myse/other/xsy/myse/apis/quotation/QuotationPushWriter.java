@@ -1,11 +1,11 @@
 package other.xsy.myse.apis.quotation;
 
+import other.xsy.myse.utils.SapBatchWrite;
 import com.rkhd.platform.sdk.data.model.MessageCenter__c;
 import com.rkhd.platform.sdk.data.model.QuoteDetail__c;
 import com.rkhd.platform.sdk.data.model.Quote__c;
 import com.rkhd.platform.sdk.model.BatchOperateResult;
 import com.rkhd.platform.sdk.model.OperateResult;
-import com.rkhd.platform.sdk.service.XObjectService;
 
 import java.util.*;
 
@@ -34,8 +34,8 @@ final class QuotationPushWriter extends QuotationPushSupport {
             BatchOperateResult br;
             try {
                 br = isInsert
-                        ? XObjectService.instance().insert(objs, true)
-                        : XObjectService.instance().update(objs);
+                        ? SapBatchWrite.insert(objs, true, false)
+                        : SapBatchWrite.update(objs, false, false);
             } catch (Exception e) {
                 logger.error(TAG + " 批量" + opName + "报价单异常 条数=" + part.size() + " err=" + e.getMessage(), e);
                 fail += part.size();
@@ -101,8 +101,8 @@ final class QuotationPushWriter extends QuotationPushSupport {
             BatchOperateResult br;
             try {
                 br = isInsert
-                        ? XObjectService.instance().insert(objs, true)
-                        : XObjectService.instance().update(objs);
+                        ? SapBatchWrite.insert(objs, true, false)
+                        : SapBatchWrite.update(objs, false, false);
             } catch (Exception e) {
                 logger.error(TAG + " 批量" + opName + "明细异常 条数=" + part.size() + " err=" + e.getMessage(), e);
                 fail += part.size();

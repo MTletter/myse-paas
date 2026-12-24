@@ -95,7 +95,7 @@ public class RoleRequestApprovalRefuse implements ApprovalEvent {
             // ===== 3. 写消息中心 =====
             JSONObject data = new JSONObject();
             data.put("name", "【权限】角色申请审批结果");
-            data.put("content__c", "【通知】您提交的角色权限申请审批被拒绝："+rr.getString("name"));
+            data.put("content__c", "【通知】您提交的角色权限申请审批被拒绝");
             data.put("msgType", MESSAGE_TYPE_PERMISSION_CHANGE);
             data.put("account__c", accountId);
             data.put("ownerId", userId);

@@ -112,6 +112,21 @@ final class PaQueryRepository {
         return descriptions;
     }
 
+    /** 单位转换对象的 ISO(name) → MU(mu__c)，用于返回字段显示。 */
+    Map<String, String> findUnitNames(Set<String> codes) {
+        Map<String, String> units = new HashMap<>();
+        queryBatches("unitConv", codes,
+                batch -> "SELECT name, mu__c FROM unitConv__c WHERE name IN (" + quotedIn(batch) + ") ORDER BY id",
+                row -> {
+                    String iso = text(row, "name");
+                    String mu = text(row, "mu__c");
+                    if (!iso.isEmpty() && !mu.isEmpty()) {
+                        units.putIfAbsent(iso, mu);
+                    }
+                });
+        return units;
+    }
+
     Map<String, String> findShippingPoints(Set<String> codes) {
         Map<String, String> descriptions = new HashMap<>();
         queryBatches("shippingPoint", codes,

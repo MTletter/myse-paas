@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -118,6 +119,8 @@ public final class DeliveryNoteRepository {
                 () -> batchResolveByField("order__c", "orderNumberAutoGenerate__c", orderNos), cache.orderByNo, "MYSE-17 预取订单号失败，该类退回实时查询");
         cache.provinceByCode = prefetchOrKeep(cache, "region__c", "provinceCode__c",
                 () -> batchLoadProvinceNames(regionCodes), cache.provinceByCode, "MYSE-17 预取省份失败，该类退回实时查询");
+        // 发运地点是主数据（全量小表），直接全量取一次，按代码匹配描述
+        cache.shippingPointByCode = loadShippingPointDescMap();
         // 二次批量：依赖上面查到的订单 id / 发货单 id
         cache.orderPosByOrder = prefetchOrKeep(cache, "orderDetail__c", "posicion__c",
                 () -> batchLoadOrderPositions(cache.orderByNo.values()), cache.orderPosByOrder, "MYSE-17 预取订单明细行失败，该类退回按订单整单查询");
@@ -178,6 +181,28 @@ public final class DeliveryNoteRepository {
             }
         }
         return out;
+    }
+
+    /** 全量加载发运地点主数据：name（代码，大写） → shipToDesc__c（描述）。失败返回空 map，调用方保留 SAP 原值。 */
+    private Map<String, String> loadShippingPointDescMap() {
+        Map<String, String> map = new HashMap<>();
+        try {
+            String sql = "SELECT id, name, shipToDesc__c FROM shippingPoint__c";
+            for (JSONObject rec : queryAll(sql)) {
+                if (rec == null) {
+                    continue;
+                }
+                String name = JsonValues.trimToNull(JsonValues.asString(rec, "name"));
+                String desc = JsonValues.trimToNull(JsonValues.asString(rec, "shipToDesc__c"));
+                if (name != null && desc != null) {
+                    map.put(name.toUpperCase(Locale.ROOT), desc);
+                }
+            }
+            logger.info("MYSE-17 发运地点主数据: shippingPoint__c 命中描述 " + map.size() + " 个");
+        } catch (Exception e) {
+            logger.error("MYSE-17 预取发运地点描述失败，发运地点将保留 SAP 原值", e);
+        }
+        return map;
     }
 
     private Map<Long, Map<String, Long>> batchLoadOrderPositions(Collection<Long> orderIds) {

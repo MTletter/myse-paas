@@ -32,7 +32,7 @@ import java.util.*;
  *
  * <p>保存成功后，按「账户 + 角色」两个条件到 userRole__c 找相关用户，批量写 messageCenter__c
  * 发送权限变更通知（messageType__c=5 权限变更，ownerId=接收用户，account__c=所属账户，isRead__c=2 未读）。
- * 权限点集合未变化则不发；通知失败只记日志，不影响保存结果。</p>
+ * 权限变更标记使用同一批用户。权限点集合未变化时不发站内通知。</p>
  *
  * 返回: null
  * </pre>
@@ -60,6 +60,7 @@ public class RoleDefSaveApi extends UserPermissionBaseApi {
     private static final int IS_READ_NO = 2;
     /** 单批写入消息中心的最大条数（超过则分批） */
     private static final int MESSAGE_BATCH_SIZE = 200;
+    private static final int USER_ROLE_PAGE_SIZE = 200;
 
     /**
      * messageCenter__c（消息中心）业务类型：优先读自定义配置 entityType.MessageCenter（与 PermissionSave 一致），
@@ -80,15 +81,15 @@ public class RoleDefSaveApi extends UserPermissionBaseApi {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑
             String guard = checkPermissionChanged(TAG);
             if (guard != null) {
-                return guard;
+                return logOut(TAG, guard);
             }
             resp = doSave(body);
         } catch (Exception e) {
             logger.error(TAG + " 处理异常: " + e.getMessage(), e);
             resp = HttpUtil.fail("INTERNAL_ERROR", e.getMessage()).toJSONString();
         }
-        logOut(TAG, resp);
-        return resp;
+
+        return logOut(TAG, resp);
     }
 
     /**
@@ -160,14 +161,17 @@ public class RoleDefSaveApi extends UserPermissionBaseApi {
             return HttpUtil.fail("UPDATE_FAIL", err).toJSONString();
         }
 
-        // ===== 4. 标记权限已变化（租户级缓存令牌）=====
-        // 角色功能权限是【账户级】配置，改动会影响该账户下所有拥有该角色的用户，
-        // 因此按账户批量打标记（userRole__c 里该账户的所有用户）。
-        // 必须在数据库更新成功之后打标记。
-        markPermissionChangedForAccount(TAG, accountId);
-
-        // ===== 5. 功能权限变更通知：账户+角色 -> userRole__c 相关用户（批量写消息中心）=====
-        notifyRolePermissionChange(accountRoleId, accountId, roleId, beforeDesIds, afterDesIds);
+        // 保存成功后，缓存标记和站内通知共用「账户 + 角色」查询出的用户。
+        Set<Long> userIds = queryUserIdsByAccountAndRole(accountId, roleId);
+        int marked = 0;
+        for (Long userId : userIds) {
+            if (markPermissionChanged(TAG, userId)) {
+                marked++;
+            }
+        }
+        logger.info(TAG + " 角色权限变更标记 accountId=" + accountId + ", roleId=" + roleId
+                + ", 命中用户数=" + userIds.size() + ", 标记成功数=" + marked);
+        notifyRolePermissionChange(accountRoleId, accountId, roleId, beforeDesIds, afterDesIds, userIds);
 
         return HttpUtil.success(null).toJSONString();
     }
@@ -181,27 +185,20 @@ public class RoleDefSaveApi extends UserPermissionBaseApi {
      * <p>与 PermissionSaveApi 同口径：权限点集合未变化则不发；通知失败只记日志，不影响保存结果。</p>
      */
     private void notifyRolePermissionChange(String accountRoleId, String accountId, String roleId,
-                                            Set<String> beforeDesIds, Set<String> afterDesIds) {
+                                            Set<String> beforeDesIds, Set<String> afterDesIds, Set<Long> userIds) {
         try {
-            if (accountId.isEmpty() || roleId.isEmpty()) {
-                logger.warn(TAG + " 跳过权限变更通知：账户/角色为空 accountRoleId=" + accountRoleId
-                        + " accountId=" + accountId + " roleId=" + roleId);
-                return;
-            }
             if (beforeDesIds.equals(afterDesIds)) {
                 logger.info(TAG + " 权限点未变化，不发通知 accountRoleId=" + accountRoleId
                         + " desIds数=" + afterDesIds.size());
                 return;
             }
 
-            // ===== 1. 账户 + 角色 -> 相关用户 =====
-            List<Long> userIds = queryUserIdsByAccountAndRole(accountId, roleId);
             if (userIds.isEmpty()) {
                 logger.info(TAG + " 未找到相关用户，不发通知 accountId=" + accountId + " roleId=" + roleId);
                 return;
             }
 
-            // ===== 2. 变更前后权限点名称（一次批量查）=====
+            // 批量查询变更前后的权限点名称。
             Set<String> allDesIds = new HashSet<>();
             allDesIds.addAll(beforeDesIds);
             allDesIds.addAll(afterDesIds);
@@ -216,7 +213,7 @@ public class RoleDefSaveApi extends UserPermissionBaseApi {
             String content = "【通知】您所属账户的「" + roleName + "」角色功能权限已变更，权限从「"
                     + before + "」变更为「" + after + "」";
 
-            // ===== 3. 批量构造并批量写入消息中心 =====
+            // 为每个收件人构造站内消息，再批量写入。
             Long accountLong = Long.valueOf(accountId);
             long now = System.currentTimeMillis();
             List<MessageCenter__c> messages = new ArrayList<>();
@@ -243,41 +240,39 @@ public class RoleDefSaveApi extends UserPermissionBaseApi {
     }
 
     /**
-     * 账户 + 角色 -> userRole__c 上的用户 id 列表。
+     * 查询指定账户内持有目标角色的用户，并按用户去重。
      * <p>XOQL 不支持多值关联字段直接 IN 过滤，故先按账户拉取 userRole__c，再本地按 role__c 是否包含该角色过滤。</p>
      */
-    private List<Long> queryUserIdsByAccountAndRole(String accountId, String roleId) {
-        List<Long> userIds = new ArrayList<>();
-        Set<Long> seen = new HashSet<>();
-        try {
-            String sql = "SELECT id, user__c, role__c FROM userRole__c WHERE purchaseId__c = '"
-                    + escapeSql(accountId) + "' LIMIT 0, 500";
+    private Set<Long> queryUserIdsByAccountAndRole(String accountId, String roleId) {
+        Set<Long> userIds = new LinkedHashSet<>();
+        if (accountId.isEmpty() || roleId.isEmpty()) {
+            logger.warn(TAG + " 跳过角色用户查询：账户或角色为空 accountId=" + accountId + ", roleId=" + roleId);
+            return userIds;
+        }
+        String baseSql = "SELECT id, user__c, role__c FROM userRole__c WHERE purchaseId__c = '"
+                + escapeSql(accountId) + "' ORDER BY id";
+        for (int offset = 0; ; offset += USER_ROLE_PAGE_SIZE) {
+            String sql = baseSql + " LIMIT " + offset + ", " + USER_ROLE_PAGE_SIZE;
             QueryResult<JSONObject> rt = queryWithLog(TAG, "userRole__c", sql);
             if (rt == null || rt.getRecords() == null) {
                 return userIds;
             }
-            for (Object o : rt.getRecords()) {
-                JSONObject ur = (JSONObject) o;
-                // 多值字段 role__c：包含该角色才算相关用户
+            List<JSONObject> rows = rt.getRecords();
+            for (JSONObject ur : rows) {
                 Set<String> roleIds = new HashSet<>();
                 parseMultiIds(roleIds, ur.get("role__c"));
                 if (!roleIds.contains(roleId)) {
                     continue;
                 }
-                String uid = extractId(ur.get("user__c"));
-                if (uid.isEmpty()) {
-                    continue;
-                }
-                Long u = Long.valueOf(uid);
-                if (seen.add(u)) {
-                    userIds.add(u);
+                Long userId = toLong(extractId(ur.get("user__c")));
+                if (userId != null && userId > 0) {
+                    userIds.add(userId);
                 }
             }
-        } catch (Exception e) {
-            logger.error(TAG + " 解析相关用户失败 accountId=" + accountId + " roleId=" + roleId, e);
+            if (rows.size() < USER_ROLE_PAGE_SIZE) {
+                return userIds;
+            }
         }
-        logger.info(TAG + " 账户=" + accountId + " 角色=" + roleId + " 命中相关用户 " + userIds.size() + " 人");
-        return userIds;
     }
 
     /** 分批批量写入消息中心（失败只记日志，不抛出） */

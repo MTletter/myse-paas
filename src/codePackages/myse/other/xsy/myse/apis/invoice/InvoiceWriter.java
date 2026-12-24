@@ -1,5 +1,6 @@
 package other.xsy.myse.apis.invoice;
 
+import other.xsy.myse.utils.SapBatchWrite;
 import com.rkhd.platform.sdk.data.model.ProformaInvoice__c;
 import com.rkhd.platform.sdk.data.model.ProformaInvoiceDetail__c;
 import com.rkhd.platform.sdk.model.BatchOperateResult;
@@ -41,7 +42,7 @@ final class InvoiceWriter extends InvoiceSupport {
                 objs.add(p.invoice);
             }
             try {
-                BatchOperateResult br = XObjectService.instance().update(objs, true, true);
+                BatchOperateResult br = SapBatchWrite.update(objs, true, true);
                 List<OperateResult> ops = br == null ? null : br.getOperateResults();
                 for (int k = 0; k < part.size(); k++) {
                     OperateResult op = (ops != null && k < ops.size()) ? ops.get(k) : null;
@@ -73,7 +74,7 @@ final class InvoiceWriter extends InvoiceSupport {
                 objs.add(p.invoice);
             }
             try {
-                BatchOperateResult br = XObjectService.instance().insert(objs, true, true);
+                BatchOperateResult br = SapBatchWrite.insert(objs, true, true);
                 List<OperateResult> ops = br == null ? null : br.getOperateResults();
                 for (int k = 0; k < part.size(); k++) {
                     OperateResult op = (ops != null && k < ops.size()) ? ops.get(k) : null;
@@ -253,7 +254,7 @@ final class InvoiceWriter extends InvoiceSupport {
         for (int i = 0; i < list.size(); i += BATCH_SIZE) {
             List<T> part = new ArrayList<>(list.subList(i, Math.min(i + BATCH_SIZE, list.size())));
             try {
-                BatchOperateResult br = insert ? XObjectService.instance().insert(part, true, true)
+                BatchOperateResult br = insert ? SapBatchWrite.insert(part, true, true)
                         : XObjectService.instance().delete(part);
                 List<OperateResult> ops = br == null ? null : br.getOperateResults();
                 if (ops != null) {

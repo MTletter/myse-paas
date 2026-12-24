@@ -15,6 +15,8 @@ import com.rkhd.platform.sdk.service.XObjectService;
 import com.rkhd.platform.sdk.service.XoqlService;
 import other.myse.messagecenter.utils.HttpUtil;
 import other.myse.messagecenter.utils.PermissionChangeGuard;
+import other.myse.messagecenter.utils.SubscriptionMessageScope;
+import other.myse.messagecenter.utils.TodoMessageScope;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -25,16 +27,15 @@ import java.util.Set;
  * 消息中心列表查询接口
  * <p>
  * 从 messageCenter__c（消息中心）分页查询，支持筛选：
- * - 用户id（ownerId）：必传固定条件
- * - 客户id（account__c）：必传固定条件
- * - 是否已读（isRead__c）：1=是 2=否
+ * - 客户id（account__c）：必传。待解单按客户过滤，待确认、待审批和订阅消息还须匹配当前登录用户，公告全租户共享
+ * - 是否已读（isRead__c）：1=是 2=否，个人消息和公告都适用
  * - 消息类型（messageType__c）：可选，传选项码值（1待办事项/2订阅信息/3转单通知/4公告通知/5权限变更）
  * - 发布时间范围（publishTime__c）：传开始/结束毫秒时间戳
  * - 标题(name) + 通知内容(content__c) 模糊搜索（contains，OR 关系）
- * 按发布时间倒序返回。
+ * 按发布时间倒序返回。unreadCount 统计当前查询范围内的个人未读消息，独立于 isRead 和分页。
  * </p>
  * <p>messageType 入参兼容三种写法：单个整数 {"messageType":1}、数组 {"messageType":[1,2]}、
- * 逗号分隔字符串 {"messageType":"1,2"}；单值走 = 过滤，多值走 IN 过滤，不传/非法值=不过滤。</p>
+ * 逗号分隔字符串 {"messageType":"1,2"}。没有有效选项码时不筛消息类型。</p>
  * <p>销售易 API 路径：POST /rest/data/v2.0/scripts/api/messagecenter/list</p>
  * <p>
  * 注意：销售易 XOQL 的 LIKE 仅支持前缀匹配（xxx%），且富文本字段不支持 LIKE，
@@ -42,7 +43,7 @@ import java.util.Set;
  * </p>
  */
 @RestApi(baseUrl = "/messagecenter")
-public class MessageCenterApi {
+public class MessageCenterApi  {
 
     private static final Logger logger = LoggerFactory.getLogger();
 
@@ -50,11 +51,19 @@ public class MessageCenterApi {
     private static final String TAG = "MessageCenter";
 
     private static final int MAX_PAGE_SIZE = 200;
-    // 关键字搜索时，先按基础条件（已读/时间）取候选集的上限，再 Java 端 contains 过滤
+    private static final long ANNOUNCEMENT_TYPE = 4L;
+    private static final int UNREAD = 2;
+    // 关键字搜索时先取候选集，再在 Java 中匹配标题和内容。
     private static final int KEYWORD_CANDIDATE_LIMIT = 2000;
 
     @RestMapping(value = "/list", method = RequestMethod.POST)
     public String execute(@RestBeanParam(name = "json") String body) {
+        String response = handleExecute(body);
+        logger.info("MessageCenterApi.execute 出参: " + response);
+        return response;
+    }
+
+    private String handleExecute(String body) {
         try {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑
             String guard = PermissionChangeGuard.checkPermissionChanged(TAG);
@@ -79,46 +88,35 @@ public class MessageCenterApi {
                 pageSize = MAX_PAGE_SIZE;
             }
 
-            // 必传固定查询条件：用户id（ownerId）/ 客户id（account__c）
+            // 客户 id 必传，个人待办和订阅消息的收件人以当前登录用户为准。
             // accountId 支持多选：{"accountId":[1,2]} / {"accountId":"1,2"} / {"accountIds":[1,2]} / 单值 1
-            Long userId = requestBody.containsKey("userId") ? requestBody.getLong("userId") : null;
             List<Long> accountIds = parseIdList(requestBody.containsKey("accountIds")
                     ? requestBody.get("accountIds") : requestBody.get("accountId"));
-            if (userId == null || accountIds.isEmpty()) {
-                return HttpUtil.fail("PARAM_ERROR", "userId 和 accountId 为必传参数（accountId 支持多选）").toJSONString();
+            if (accountIds.isEmpty()) {
+                return HttpUtil.fail("PARAM_ERROR", "accountId 为必传参数（支持多选）").toJSONString();
             }
 
             Integer isRead = requestBody.containsKey("isRead") ? requestBody.getInteger("isRead") : null;
+            boolean filterByRead = isRead != null && isRead > 0;
+            List<Long> messageTypes = parseIdList(requestBody.get("messageType"));
             Long publishStartTime = requestBody.containsKey("publishStartTime") ? requestBody.getLong("publishStartTime") : null;
             Long publishEndTime = requestBody.containsKey("publishEndTime") ? requestBody.getLong("publishEndTime") : null;
             String keyword = requestBody.getString("keyword");
             String kw = (keyword != null && !keyword.trim().isEmpty()) ? keyword.trim() : null;
 
-            // 基础条件（必传固定条件 + 可选筛选）
+            // 先确定可见范围，再统一应用类型和时间筛选。
             List<String> baseConditions = new ArrayList<>();
-
-
-            baseConditions.add("ownerId = " + userId);
-            baseConditions.add("account__c IN (" + joinIds(accountIds) + ")");
-            Boolean isAnnouncement=false;
-            if (requestBody.getJSONArray("messageType") != null && !requestBody.getJSONArray("messageType").isEmpty()) {
-
-                    StringBuilder in = new StringBuilder("messageType__c IN (");
-                    for (int i = 0; i < requestBody.getJSONArray("messageType").size(); i++) {
-                        if (i > 0) {
-                            in.append(",");
-                        }
-                        in.append(requestBody.getJSONArray("messageType").getInteger(i));
-                        if(requestBody.getJSONArray("messageType").getInteger(i)==4) {
-                            isAnnouncement=true;
-                        }
-                    }
-                    in.append(")");
-                    baseConditions.add(in.toString());
-
+            String recipient = "account__c IN (" + joinIds(accountIds) + ")";
+            boolean includeAnnouncements = messageTypes.isEmpty() || messageTypes.contains(ANNOUNCEMENT_TYPE);
+            if (includeAnnouncements) {
+                recipient = "(" + recipient + " OR messageType__c = " + ANNOUNCEMENT_TYPE + ")";
             }
-            if (isRead != null && isRead > 0) {
-                baseConditions.add("isRead__c = " + isRead);
+            baseConditions.add(recipient);
+            Long userId = PermissionChangeGuard.currentUserId(TAG);
+            baseConditions.add(TodoMessageScope.forUser(userId));
+            baseConditions.add(SubscriptionMessageScope.forUser(userId));
+            if (!messageTypes.isEmpty()) {
+                baseConditions.add("messageType__c IN (" + joinIds(messageTypes) + ")");
             }
             if (publishStartTime != null) {
                 baseConditions.add("publishTime__c >= " + publishStartTime);
@@ -127,27 +125,30 @@ public class MessageCenterApi {
                 baseConditions.add("publishTime__c <= " + publishEndTime);
             }
 
-            String baseWhere =" WHERE " + String.join(" AND ", baseConditions);
-
-            if (requestBody.getJSONArray("messageType") == null || requestBody.getJSONArray("messageType").isEmpty()||isAnnouncement) {
-                baseWhere=" WHERE (" + String.join(" AND ", baseConditions)+") or messageType__c=4";
-            }
+            String baseWhere = " WHERE " + String.join(" AND ", baseConditions);
+            String fields = "SELECT id, name, content__c, messageType__c, publishTime__c, isRead__c,"
+                    + " dataId__c, objectKey__c, account__c FROM messageCenter__c";
 
             List<JSONObject> list = new ArrayList<>();
             long total;
+            long unreadCount = 0;
 
             if (kw != null) {
-                // 关键字：XOQL 不支持 contains / 富文本 LIKE，改为 Java 端 contains 过滤
-                String sql = "SELECT id, name, content__c, messageType__c, publishTime__c, isRead__c,dataId__c,objectKey__c "
-                        + "FROM messageCenter__c " + baseWhere + " LIMIT " + KEYWORD_CANDIDATE_LIMIT;
+                // 标题和富文本搜索使用同一批候选记录统计未读，再筛出列表所需的已读状态。
+                String sql = fields + baseWhere + " LIMIT " + KEYWORD_CANDIDATE_LIMIT;
                 logger.info(TAG + " 消息列表 SQL: " + sql);
-                QueryResult qr = XObjectService.instance().query(sql,true);
+                QueryResult<XObject> qr = XObjectService.instance().query(sql, true);
                 List<XObject> matched = new ArrayList<>();
                 if (qr != null && qr.getRecords() != null) {
-                    for (Object o : qr.getRecords()) {
-                        XObject r = (XObject) o;
+                    for (XObject r : qr.getRecords()) {
                         if (getStr(r, "name").contains(kw) || getStr(r, "content__c").contains(kw)) {
-                            matched.add(r);
+                            Integer rowRead = getInt(r, "isRead__c");
+                            if (Integer.valueOf(UNREAD).equals(rowRead)) {
+                                unreadCount++;
+                            }
+                            if (!filterByRead || isRead.equals(rowRead)) {
+                                matched.add(r);
+                            }
                         }
                     }
                 }
@@ -162,11 +163,20 @@ public class MessageCenterApi {
             } else {
                 // 无关键字：纯 SQL 分页统计 + 列表
                 // 总数用 XOQL count(1)：XObject 查询不支持取总数（老板 2026-10-21 明确）
-                total = countBySql("SELECT count(1) FROM messageCenter__c" + baseWhere);
+                String listWhere = baseWhere;
+                if (filterByRead) {
+                    listWhere += " AND isRead__c = " + isRead;
+                }
+                String countSql = "SELECT count(1) FROM messageCenter__c";
+                total = countBySql(countSql + listWhere);
+                if (Integer.valueOf(UNREAD).equals(isRead)) {
+                    unreadCount = total;
+                } else {
+                    unreadCount = countBySql(countSql + baseWhere + " AND isRead__c = " + UNREAD);
+                }
 
                 int offset = (pageNum - 1) * pageSize;
-                String listSql = "SELECT id, name, content__c, messageType__c, publishTime__c, isRead__c,dataId__c,objectKey__c,account__c "
-                        + "FROM messageCenter__c" + baseWhere
+                String listSql = fields + listWhere
                         + " ORDER BY publishTime__c DESC LIMIT " + offset + ", " + pageSize;
                 logger.info(TAG + " 消息列表 SQL: " + listSql);
 
@@ -181,13 +191,15 @@ public class MessageCenterApi {
 
             JSONObject data = new JSONObject();
             data.put("total", total);
+            data.put("unreadCount", unreadCount);
             data.put("pageNum", pageNum);
             data.put("pageSize", pageSize);
             data.put("list", list);
 
             logger.info("MessageCenter list 完成, userId=" + userId + " accountIds=" + accountIds
                     + " pageNum=" + pageNum + " pageSize=" + pageSize
-                    + " total=" + total + " returned=" + list.size() + " keyword=" + kw);
+                    + " isRead=" + isRead + " total=" + total + " unreadCount=" + unreadCount
+                    + " returned=" + list.size() + " keyword=" + kw);
 
             return HttpUtil.success(data).toJSONString();
 

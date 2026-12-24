@@ -31,23 +31,16 @@ public final class DeliveryNoteMapper {
     }
 
     private static final String[][] HEADER_TEXT = {
-            {"NAME1", "name1__c"}, {"NAME2", "name2__c"}, {"STREET", "street__c"},
-            {"PHONE", "phone__c"}, {"FAX", "fax__c"}, {"SHIPPT", "shippingPoint__c"},
-            {"CARRIER", "travelNumber__c"}, {"UNIT", "unit__c"}, {"UNITV", "unitv__c"},
+            {"NAME1", "name1__c"}, {"STREET", "street__c"},
+            {"PHONE", "phone__c"}, {"FAX", "fax__c"},
+            {"CARRIER", "travelNumber__c"},{"TRACN", "tracn__c"}, {"UNIT", "unit__c"}, {"UNITV", "unitv__c"},
             {"VENDORCARRIER", "vendorCarrier__c"}, {"PHONEVENDOR", "phoneVendor__c"},
             {"CITY", "city__c"},
-    };
-    /** 表头数值字段（Double）：{ SAP字段 → CRM字段 } */
-    private static final String[][] HEADER_DOUBLE = {
-            {"WEIGHT", "weight__c"}, {"VOL", "vol__c"},
     };
     /** 表头/行 日期字段（parseDate）：{ SAP字段 → CRM字段 } */
     private static final String[][] HEADER_DATE = {
             {"KODAT", "kodat__c"}, {"WADAT", "wadat__c"}, {"PACKDATE", "packDate__c"},
     };
-
-    private static final Map<String, String> HEADER_TEXT_MAP = toMap(HEADER_TEXT);
-    private static final Map<String, String> HEADER_DOUBLE_MAP = toMap(HEADER_DOUBLE);
 
     public PreparedDelivery prepareDelivery(JSONObject container,
                                             RefCache cache, Map<String, Map<String, Integer>> deliveryPicklistMap) {
@@ -135,48 +128,51 @@ public final class DeliveryNoteMapper {
         JSONObject dateSrc = (hdr != null) ? hdr
                 : ((linesForDate != null && linesForDate.size() > 0) ? linesForDate.getJSONObject(0) : null);
 
-        if (hdr != null) {
-            // —— 纯字段映射（SAP 字段 → CRM 字段 + 类型）——
-            mapFields(d, hdr, HEADER_TEXT_MAP);
-            mapFields(d, hdr, HEADER_DOUBLE_MAP);
-            // 名称2 回退：NAME2 缺则取 NAME3
-            if (JsonValues.asString(hdr, "NAME2") == null) {
-                setStr(d, "name2__c", JsonValues.asString(hdr, "NAME3"));
-            }
-            // 发货地址复用街道
-            String street = JsonValues.asString(hdr, "STREET");
-            if (street != null) d.setShipToAddress__c(street);
-            // 发货单状态：A→1，其余→2
-            String status = JsonValues.asString(hdr, "STATUS");
-            if (status != null) d.setDeliveryStatus__c("A".equals(status) ? 1 : 2);
-            // 账户关联（KUNNR → purchaseId__c lookup，按 kunnr__c 反查，带0/去0 两种形式）
-            String kunnr = JsonValues.asString(hdr, "KUNNR");
-            if (kunnr != null) {
-                Long accountId = repository.findAccountIdByKunnr(kunnr.trim(), cache);
-                if (accountId != null) d.setPurchaseId__c(accountId);
-                else logger.warn("MYSE-17 未找到账户 account: kunnr__c IN (" + kunnr.trim() + ")（purchaseId__c 不赋值）");
-            }
-            // 销售组织（VKORG → vkorg__c lookup，按 name 反查）
-            String vkorg = JsonValues.asString(hdr, "VKORG");
-            if (vkorg != null) d.setVkorg__c(repository.vkorgIdByNumber(vkorg, cache));
-            // 信用状态（CMGST → cmgst__c 选项值，SAP 未传/选项缺失/值不在选项内均不赋值）
-            String CMGST = JsonValues.trimToNull(JsonValues.asString(hdr, "CMGST"));
-            if (CMGST != null) {
-                Map<String, Integer> cmgstOpts = deliveryMap == null ? null : deliveryMap.get("cmgst__c");
-                Integer cmgstVal = cmgstOpts == null ? null : cmgstOpts.get(CMGST);
-                if (cmgstVal != null) d.setCmgst__c(cmgstVal);
-                else logger.warn("MYSE-17 信用状态未匹配 CMGST=" + CMGST + "（cmgst__c 不赋值）");
-            }
-            // 省份（REGION 代码 → region__c 名称，按 provinceCode__c 反查）
-            String REGION = JsonValues.trimToNull(JsonValues.asString(hdr, "REGION"));
-            if (REGION != null) {
-                String provinceName = repository.findProvinceNameByCode(REGION, cache);
-                if (provinceName != null) d.setRegion__c(provinceName);
-                else logger.warn("MYSE-17 未匹配到省份 region__c: provinceCode__c=" + REGION + "（region__c 不赋值）");
-            }
-            // DN 创建时间（ERDAT + ERZET 拼接）
-            setStr(d, "createdAt__c", mergeDateTime(hdr));
+        for (String[] field : HEADER_TEXT) {
+            setStr(d, field[1], JsonValues.asString(hdr, field[0]));
         }
+        // 发运地点：SHIPPT 代码 → shippingCode__c；按代码匹配 shippingPoint__c 对象 → shippingPoint__c 存描述（未匹配保留原值）
+        String shipt = JsonValues.trimToNull(JsonValues.asString(hdr, "SHIPPT"));
+        setStr(d, "shippingCode__c", shipt);
+        if (shipt != null) {
+            String shipDesc = cache == null ? null : cache.shippingPointByCode.get(shipt.toUpperCase(Locale.ROOT));
+            setStr(d, "shippingPoint__c", shipDesc == null ? shipt : shipDesc);
+            if (shipDesc == null) {
+                logger.warn("MYSE-17 发运地点未匹配 shippingPoint__c，保留 SAP 原值: SHIPT=" + shipt);
+            }
+        }
+        d.setWeight__c(JsonValues.parseDouble(JsonValues.asString(hdr, "WEIGHT")));
+        d.setVol__c(JsonValues.parseDouble(JsonValues.asString(hdr, "VOL")));
+        // 旧报文仅有 NAME3 时兼容。NAME2 显式为空时按 SAP 清空。
+        String nameField = hdr != null && hdr.containsKey("NAME2") ? "NAME2" : "NAME3";
+        setStr(d, "name2__c", JsonValues.asString(hdr, nameField));
+        d.setShipToAddress__c(JsonValues.trimToNull(JsonValues.asString(hdr, "STREET")));
+        String status = JsonValues.trimToNull(JsonValues.asString(hdr, "STATUS"));
+        d.setDeliveryStatus__c(status == null ? null : ("A".equals(status) ? 1 : 2));
+
+        String kunnr = JsonValues.trimToNull(JsonValues.asString(hdr, "KUNNR"));
+        Long accountId = repository.findAccountIdByKunnr(kunnr, cache);
+        d.setPurchaseId__c(accountId);
+        if (kunnr != null && accountId == null) {
+            logger.warn("MYSE-17 未找到账户 account: kunnr__c=" + kunnr);
+        }
+        String vkorg = JsonValues.trimToNull(JsonValues.asString(hdr, "VKORG"));
+        d.setVkorg__c(vkorg == null ? null : repository.vkorgIdByNumber(vkorg, cache));
+
+        String cmgst = JsonValues.trimToNull(JsonValues.asString(hdr, "CMGST"));
+        Map<String, Integer> cmgstOptions = deliveryMap == null ? null : deliveryMap.get("cmgst__c");
+        Integer cmgstCode = cmgst == null || cmgstOptions == null ? null : cmgstOptions.get(cmgst);
+        d.setCmgst__c(cmgstCode);
+        if (cmgst != null && cmgstCode == null) {
+            logger.warn("MYSE-17 信用状态未匹配 CMGST=" + cmgst);
+        }
+        String region = JsonValues.trimToNull(JsonValues.asString(hdr, "REGION"));
+        String provinceName = region == null ? null : repository.findProvinceNameByCode(region, cache);
+        d.setRegion__c(provinceName);
+        if (region != null && provinceName == null) {
+            logger.warn("MYSE-17 未匹配到省份 region__c: provinceCode__c=" + region);
+        }
+        setStr(d, "createdAt__c", mergeDateTime(hdr));
 
         // 日期字段（优先 HDR，回退首个发货行）
         mapDateFields(d, dateSrc, HEADER_DATE);
@@ -185,33 +181,18 @@ public final class DeliveryNoteMapper {
         return d;
     }
 
-    private static Map<String, String> toMap(String[][] pairs) {
-        Map<String, String> m = new LinkedHashMap<>();
-        for (String[] p : pairs) m.put(p[0], p[1]);
-        return m;
-    }
-
-    private static void mapFields(XObject obj, JSONObject src, Map<String, String> textMap) {
-        if (src == null) return;
-        for (Map.Entry<String, String> e : textMap.entrySet()) {
-            setStr(obj, e.getValue(), JsonValues.asString(src, e.getKey()));
-        }
-    }
-
     private static void mapDateFields(XObject obj, JSONObject src, String[][] dateMap) {
-        if (src == null) return;
-        for (String[] p : dateMap) {
-            Long v = JsonValues.parseDate(JsonValues.asString(src, p[0]));
-            if (v != null) obj.setAttribute(p[1], v);
+        for (String[] field : dateMap) {
+            obj.setAttribute(field[1], JsonValues.parseDate(JsonValues.asString(src, field[0])));
         }
     }
 
-    private static void setStr(XObject obj, String field, String v) {
-        if (v != null) obj.setAttribute(field, v);
+    private static void setStr(XObject obj, String field, String value) {
+        obj.setAttribute(field, JsonValues.trimToNull(value));
     }
 
-    private static void setLong(XObject obj, String field, Double v) {
-        if (v != null) obj.setAttribute(field, v.longValue());
+    private static void setLong(XObject obj, String field, Double value) {
+        obj.setAttribute(field, value == null ? null : value.longValue());
     }
 
     private static String mergeDateTime(JSONObject hdr) {
@@ -232,15 +213,17 @@ public final class DeliveryNoteMapper {
                 DeliveryDetail__c det = new DeliveryDetail__c();
                 det.setEntityType(DeliveryNoteBusinessTypes.resolve("deliveryDetail__c", DeliveryNoteBusinessTypes.DELIVERY_DETAIL));
 
-                String lineNo = JsonValues.asString(item, "LINENUMBER");
+                String lineNo = JsonValues.trimToNull(JsonValues.asString(item, "LINENUMBER"));
                 det.setName(lineNo != null ? lineNo : ("line" + i));
                 setStr(det, "lineNumber__c", lineNo);
                 // 订货号（CATALOGNUMBER → catelogNumber__c lookup，按 productCode__c 反查）
-                String matNo = JsonValues.asString(item, "CATALOGNUMBER");
-                if (matNo != null) {
-                    Long productId = repository.resolveByField("product", "productCode__c", matNo, cache);
-                    if (productId != null) { det.setCatelogNumber__c(productId); resolvedProduct++; }
-                    else logger.warn("MYSE-17 未找到产品 product: productCode__c=" + matNo);
+                String matNo = JsonValues.trimToNull(JsonValues.asString(item, "CATALOGNUMBER"));
+                Long productId = repository.resolveByField("product", "productCode__c", matNo, cache);
+                det.setCatelogNumber__c(productId);
+                if (productId != null) {
+                    resolvedProduct++;
+                } else if (matNo != null) {
+                    logger.warn("MYSE-17 未找到产品 product: productCode__c=" + matNo);
                 }
                 // 采购编号 / 数量
                 setStr(det, "puechaseOrder__c", JsonValues.asString(item, "PURCHASEORDERNUMBER"));
@@ -248,23 +231,22 @@ public final class DeliveryNoteMapper {
                 setLong(det, "quantityShipped__c", JsonValues.parseDouble(JsonValues.asString(item, "QUANTITYSHIPPED")));
                 // 销售订单号（ORDERNUMBER → order__c lookup + 文本兜底）
                 // ⚠️ 期初数据可能无订单 → 先存 orderText__c / orderLineText__c 文本，后续刷数据回填
-                String orderNo = JsonValues.asString(item, "ORDERNUMBER");
-                if (orderNo != null) {
-                    det.setAttribute("orderText__c", orderNo);
-                    Long orderId = repository.resolveByField("order__c", "orderNumberAutoGenerate__c", orderNo, cache);
-                    if (orderId != null) { det.setOrder__c(orderId); resolvedOrder++; }
-                    else logger.info("MYSE-17 未找到销售订单 order__c: orderNumberAutoGenerate__c=" + orderNo + "（仅存文本）");
+                String orderNo = JsonValues.trimToNull(JsonValues.asString(item, "ORDERNUMBER"));
+                det.setAttribute("orderText__c", orderNo);
+                Long orderId = repository.resolveByField("order__c", "orderNumberAutoGenerate__c", orderNo, cache);
+                det.setOrder__c(orderId);
+                if (orderId != null) {
+                    resolvedOrder++;
+                } else if (orderNo != null) {
+                    logger.info("MYSE-17 未找到销售订单 order__c: orderNumberAutoGenerate__c=" + orderNo + "（仅存文本）");
                 }
-                // 订单行号（ORDERLINENUMBER → orderLineNumber__c lookup + 文本兜底）
-                String orderLineNo = JsonValues.asString(item, "ORDERLINENUMBER");
-                if (orderLineNo != null) {
-                    det.setAttribute("orderLineText__c", orderLineNo);
-                    Long orderId = det.getOrder__c();
-                    if (orderId != null) {
-                        Long odId = repository.resolveOrderDetailByLine(orderId, Integer.parseInt(orderLineNo) + "", cache);
-                        if (odId != null) det.setOrderLineNumber__c(odId);
-                        else logger.info("MYSE-17 未找到订单明细 orderDetail__c(行号=" + orderLineNo + ")，仅存文本");
-                    }
+                String orderLineNo = JsonValues.trimToNull(JsonValues.asString(item, "ORDERLINENUMBER"));
+                det.setAttribute("orderLineText__c", orderLineNo);
+                Long orderDetailId = orderId == null || orderLineNo == null ? null
+                        : repository.resolveOrderDetailByLine(orderId, String.valueOf(Integer.parseInt(orderLineNo)), cache);
+                det.setOrderLineNumber__c(orderDetailId);
+                if (orderId != null && orderLineNo != null && orderDetailId == null) {
+                    logger.info("MYSE-17 未找到订单明细 orderDetail__c(行号=" + orderLineNo + ")，仅存文本");
                 }
                 String position = JsonValues.trimToNull(JsonValues.asString(item, "POSNR"));
                 // 发货明细报文也可能仅提供 LINENUMBER，保留该行号作为匹配键。
@@ -288,15 +270,17 @@ public final class DeliveryNoteMapper {
                 PackingDetail__c pk = new PackingDetail__c();
                 pk.setEntityType(DeliveryNoteBusinessTypes.resolve("packingDetail__c", DeliveryNoteBusinessTypes.PACKING_DETAIL));
 
-                String box = JsonValues.asString(item, "BOXNUMBER");
+                String box = JsonValues.trimToNull(JsonValues.asString(item, "BOXNUMBER"));
                 pk.setName(box != null ? box : ("box" + i));
                 setStr(pk, "boxNumber__c", box);
                 // 货号（CATALOGNUMBER → catelogNumber__c lookup）
-                String matNo = JsonValues.asString(item, "CATALOGNUMBER");
-                if (matNo != null) {
-                    Long productId = repository.resolveByField("product", "productCode__c", matNo, cache);
-                    if (productId != null) { pk.setCatelogNumber__c(productId); resolvedProduct++; }
-                    else logger.warn("MYSE-17 未找到产品 product: productCode__c=" + matNo);
+                String matNo = JsonValues.trimToNull(JsonValues.asString(item, "CATALOGNUMBER"));
+                Long productId = repository.resolveByField("product", "productCode__c", matNo, cache);
+                pk.setCatelogNumber__c(productId);
+                if (productId != null) {
+                    resolvedProduct++;
+                } else if (matNo != null) {
+                    logger.warn("MYSE-17 未找到产品 product: productCode__c=" + matNo);
                 }
                 // 数量 / 托盘号（注意平台字段名 palletNumbe__c 缺 'r'）
                 setLong(pk, "quantity__c", JsonValues.parseDouble(JsonValues.asString(item, "QUANTITY")));

@@ -104,105 +104,44 @@ final class InvoiceMapper extends InvoiceSupport {
         } else {
             inv.setEntityType(PROFORMA_INVOICE_BUSI_TYPE);
         }
-        // 形式发票号（name 必填，且作 upsert 键）
         inv.setName(invNumber);
 
-        if (hdr != null) {
-            // 货币（CURRENCY → currency__c，文本）
-            String currency = asString(hdr, "CURRENCY");
-            if (currency != null) {
-                inv.setCurrency__c(currency);
-            }
-            // 形式发票日期（DATECREATE → dateCreate__c，yyyy-MM-dd → Long）
-            Long dateCreate = parseDate(asString(hdr, "DATECREATE"));
-            if (dateCreate != null) {
-                inv.setDateCreate__c(dateCreate);
-            }
-            // 付款条件（PAYERCOND → payerCond__c，选项码）
-            String payerCond = asString(hdr, "PAYERCOND");
-            if (payerCond != null) {
-                Integer code = PAYERCOND_TO_CODE.get(payerCond.trim());
-                if (code != null) {
-                    inv.setPayerCond__c(code);
-                } else {
-                    logger.warn("MYSE-16 未匹配付款条件选项: PAYERCOND=" + payerCond + "（CRM 无对应选项，仅日志）");
-                }
-            }
-            // 付款方式（PAYCOND → payCond__c，文本）
-            String payCond = asString(hdr, "PAYCOND");
-            if (payCond != null) {
-                inv.setPayCond__c(payCond);
-            }
-            // 地址（ADRESS1 → adress1__c，文本）
-            String adress1 = asString(hdr, "ADRESS1");
-            if (adress1 != null) {
-                inv.setAdress1__c(adress1);
-            }
-            // 电话（TELF1 → telf1__c，文本）
-            String telf1 = asString(hdr, "TELF1");
-            if (telf1 != null) {
-                inv.setTelf1__c(telf1);
-            }
-            // 含税发票总额（TOT_PAG → tot_Pag__c，Double）
-            Double totPag = parseDouble(asString(hdr, "TOT_PAG"));
-            if (totPag != null) {
-                inv.setTot_Pag__c(totPag);
-            }
-            // 不含税发票总额（TOTALNET → base_Iva2__c，Double）
-            Double totalNet = parseDouble(asString(hdr, "TOTALNET"));
-            if (totalNet != null) {
-                inv.setBase_Iva2__c(totalNet);
-            }
-            // 净发票总额（BASE_IVA → base_Iva1__c，Double）
-            Double baseIva = parseDouble(asString(hdr, "BASE_IVA"));
-            if (baseIva != null) {
-                inv.setBase_Iva1__c(baseIva);
-            }
-            // 未折扣总额（TOT_BTO → tot_Bto__c，Double；SAP 无折扣时可能不发本字段）
-            Double totBto = parseDouble(asString(hdr, "TOT_BTO"));
-            if (totBto != null) {
-                inv.setTot_Bto__c(totBto);
-            }
-            // 折扣总额（DTO_COMER → dto_Comer__c，Double；SAP 无折扣时可能不发本字段）
-            Double dtoComer = parseDouble(asString(hdr, "DTO_COMER"));
-            if (dtoComer != null) {
-                inv.setDto_Comer__c(dtoComer);
-            }
-            // 增值税率（PCTJ_IVA → pctj_Iva__c，itemType 33 = 0~1 比例；SAP 发百分比→÷100，如 13.000→0.13）
-            Double pctj = parseDouble(asString(hdr, "PCTJ_IVA"));
-            if (pctj != null) {
-                inv.setPctj_Iva__c(pctj / 100.0);
-            }
-            // 增值税金额（IMP_IVA → imp_Iva__c，Double）
-            Double impIva = parseDouble(asString(hdr, "IMP_IVA"));
-            if (impIva != null) {
-                inv.setImp_Iva__c(impIva);
-            }
-            // 发货单关联（DELIVERYNOTEID → deliveryNoteId__c，lookup delivery__c，按 delivery__c 字段反查）
-            String deliveryNoteId = asString(hdr, "DELIVERYNOTEID");
-            if (deliveryNoteId != null) {
-                Long dId = context.repository.resolveByField("delivery__c", "delivery__c", deliveryNoteId, cache);
-                if (dId != null) {
-                    inv.setDeliveryNoteId__c(dId);
-                } else {
-                    logger.info("MYSE-16 未找到发货单 delivery__c: delivery__c=" + deliveryNoteId + "（仅日志）");
-                }
-            }
-            //销售组织
-            String vkorg=asString(hdr, "VKORG");
-            if (vkorg != null) inv.setVkorg__c(context.repository.vkorgIdByNumber(vkorg, cache));
-
+        inv.setCurrency__c(trimToNull(asString(hdr, "CURRENCY")));
+        inv.setDateCreate__c(parseDate(asString(hdr, "DATECREATE")));
+        String payerCond = trimToNull(asString(hdr, "PAYERCOND"));
+        Integer payerCondCode = payerCond == null ? null : PAYERCOND_TO_CODE.get(payerCond);
+        inv.setPayerCond__c(payerCondCode);
+        if (payerCond != null && payerCondCode == null) {
+            logger.warn("MYSE-16 未匹配付款条件选项: PAYERCOND=" + payerCond);
         }
+        inv.setPayCond__c(trimToNull(asString(hdr, "PAYCOND")));
+        inv.setAdress1__c(trimToNull(asString(hdr, "ADRESS1")));
+        inv.setTelf1__c(trimToNull(asString(hdr, "TELF1")));
+        inv.setTot_Pag__c(parseDouble(asString(hdr, "TOT_PAG")));
+        inv.setBase_Iva2__c(parseDouble(asString(hdr, "TOTALNET")));
+        inv.setBase_Iva1__c(parseDouble(asString(hdr, "BASE_IVA")));
+        inv.setTot_Bto__c(parseDouble(asString(hdr, "TOT_BTO")));
+        inv.setDto_Comer__c(parseDouble(asString(hdr, "DTO_COMER")));
+        // PCTJ_IVA 发百分数，CRM 字段存 0~1 的比例。
+        Double pctj = parseDouble(asString(hdr, "PCTJ_IVA"));
+        inv.setPctj_Iva__c(pctj == null ? null : pctj / 100.0);
+        inv.setImp_Iva__c(parseDouble(asString(hdr, "IMP_IVA")));
 
-        // 账户关联（E_KUNRG → purchaserId__c，lookup account，按 kunnr__c 反查）
-        String kunrg = asString(root, "E_KUNRG");
-        if (kunrg != null) {
-            Long accId = context.repository.resolveByField("account", "kunnr__c", Integer.parseInt(kunrg)+"", cache);
-            if (accId != null) {
-                inv.setPurchaserId__c(accId);
-            } else {
-                logger.info("MYSE-16 未找到账户 account: kunnr__c=" + kunrg + "（仅日志）");
-            }
+        String deliveryNote = trimToNull(asString(hdr, "DELIVERYNOTEID"));
+        Long deliveryId = context.repository.resolveByField("delivery__c", "delivery__c", deliveryNote, cache);
+        inv.setDeliveryNoteId__c(deliveryId);
+        if (deliveryNote != null && deliveryId == null) {
+            logger.info("MYSE-16 未找到发货单 delivery__c: delivery__c=" + deliveryNote);
+        }
+        String vkorg = trimToNull(asString(hdr, "VKORG"));
+        inv.setVkorg__c(vkorg == null ? null : context.repository.vkorgIdByNumber(vkorg, cache));
+
+        String kunrg = trimToNull(asString(root, "E_KUNRG"));
+        String accountCode = kunrg == null ? null : String.valueOf(Integer.parseInt(kunrg));
+        Long accountId = context.repository.resolveByField("account", "kunnr__c", accountCode, cache);
+        inv.setPurchaserId__c(accountId);
+        if (kunrg != null && accountId == null) {
+            logger.info("MYSE-16 未找到账户 account: kunnr__c=" + kunrg);
         }
 
         // 落库由阶段 C 的批量方法统一执行（batchUpsertMain）
@@ -224,82 +163,52 @@ final class InvoiceMapper extends InvoiceSupport {
                 d.setEntityType(PROFORMA_INVOICE_DETAIL_BUSI_TYPE);
                 // proformaInvoiceId__c 在阶段 C 批量落库前统一回填
 
-                // 名称（必填文本）：明细号 INVNUMBER
-                String invNum = asString(item, "INVNUMBER");
-                d.setName(invNum != null ? invNum : ("line" + i));
+                // 名称为 CRM 必填，保留没有 SAP 明细号时的占位。
+                String invNum = trimToNull(asString(item, "INVNUMBER"));
+                d.setName(invNum != null ? invNum : "line" + i);
 
-                // 订货号（MATNR → catalogNumber__c，lookup product，按 productCode__c 反查）
-                String matNo = asString(item, "MATNR");
-                if (matNo != null) {
-                    Long productId = context.repository.resolveByField("product", "productCode__c", matNo, cache);
-                    if (productId != null) {
-                        d.setCatalogNumber__c(productId);
-                        resolvedProduct++;
-                    } else {
-                        logger.warn("MYSE-16 未找到产品 product: productCode__c=" + matNo);
-                    }
+                String matNo = trimToNull(asString(item, "MATNR"));
+                Long productId = context.repository.resolveByField("product", "productCode__c", matNo, cache);
+                d.setCatalogNumber__c(productId);
+                if (productId != null) {
+                    resolvedProduct++;
+                } else if (matNo != null) {
+                    logger.warn("MYSE-16 未找到产品 product: productCode__c=" + matNo);
                 }
-                // 数量（QUANTITY → quantity__c，整型）
                 Double qty = parseDouble(asString(item, "QUANTITY"));
-                if (qty != null) {
-                    d.setQuantity__c(qty.longValue());
-                }
-                // 列表价（TOTALIMPORT → totalImport__c，Double）
-                Double totalImport = parseDouble(asString(item, "TOTALIMPORT"));
-                if (totalImport != null) {
-                    d.setTotalImport__c(totalImport);
-                }
-                // 折扣（DTO → dto__c，Double）
-                Double dto = parseDouble(asString(item, "DTO"));
-                if (dto != null) {
-                    d.setDto__c(dto);
-                }
-                // 净价（折扣后）（NETIMPORT → netImport__c，Double）
-                Double net = parseDouble(asString(item, "NETIMPORT"));
-                if (net != null) {
-                    d.setNetImport__c(net);
-                }
-                // 订单关联（ORDERNUMBER → orderNumber__c lookup 反查 + order__c 文本兜底）
-                String orderPos = asString(item, "ORDERPOS");
+                d.setQuantity__c(qty == null ? null : qty.longValue());
+                d.setTotalImport__c(parseDouble(asString(item, "TOTALIMPORT")));
+                d.setDto__c(parseDouble(asString(item, "DTO")));
+                d.setNetImport__c(parseDouble(asString(item, "NETIMPORT")));
 
-                String orderNo = asString(item, "ORDERNUMBER");
-                Long oId = null;
-                if (orderNo != null) {
-                    d.setOrder__c(orderNo+"/"+orderPos);
-                    // 订单号文本（期初数据无订单时先存，后面刷数据回填关联；model.jar 无 setter，用 setAttribute 写）
-                    d.setAttribute("orderText__c", orderNo);
-                    oId = context.repository.resolveByField("order__c", "orderNumberAutoGenerate__c", orderNo, cache);
-                    if (oId != null) {
-                        d.setOrderNumber__c(oId);
-                        resolvedOrder++;
-                    } else {
-                        logger.info("MYSE-16 未找到销售订单 order__c: orderNumberAutoGenerate__c=" + orderNo + "（仅存文本 order__c）");
-                    }
+                // 订单和发货单引用未匹配时，保留 SAP 单号、行号文本。
+                String orderPos = trimToNull(asString(item, "ORDERPOS"));
+                String orderNo = trimToNull(asString(item, "ORDERNUMBER"));
+                String positionSuffix = orderPos == null ? "" : "/" + orderPos;
+                d.setOrder__c(orderNo == null ? null : orderNo + positionSuffix);
+                d.setAttribute("orderText__c", orderNo);
+                d.setAttribute("orderLineText__c", orderPos);
+                Long orderId = context.repository.resolveByField("order__c", "orderNumberAutoGenerate__c", orderNo, cache);
+                d.setOrderNumber__c(orderId);
+                if (orderId != null) {
+                    resolvedOrder++;
+                } else if (orderNo != null) {
+                    logger.info("MYSE-16 未找到销售订单 order__c: orderNumberAutoGenerate__c=" + orderNo + "（仅存文本）");
                 }
-                // 订单行号文本（同上，先存文本）
-                if (orderPos != null) {
-                    d.setAttribute("orderLineText__c", orderPos);
+                Long orderPosId = context.repository.resolveOrderPos(orderPos, orderId, cache);
+                d.setOrderPos__c(orderPosId);
+                if (orderPos != null && orderPosId == null) {
+                    logger.info("MYSE-16 未找到订单明细 orderDetail__c(订单id=" + orderId + ", 行号=" + orderPos + ")");
                 }
 
-                if (orderPos != null) {
-                    Long odId = context.repository.resolveOrderPos(orderPos, oId, cache);
-                    if (odId != null) {
-                        d.setOrderPos__c(odId);
-                    } else {
-                        logger.info("MYSE-16 未找到订单明细 orderDetail__c(订单id=" + oId + ", 行号=" + orderPos + ")，仅忽略");
-                    }
-                }
-                // 发货单关联（SHIPNUMBER → deliveryNumber__c lookup 反查 + delivery__c 文本兜底）
-                String shipNo = asString(item, "SHIPNUMBER");
-                if (shipNo != null) {
-                    d.setDelivery__c(shipNo+"/"+orderPos);
-                    Long dId = context.repository.resolveByField("delivery__c", "delivery__c", shipNo, cache);
-                    if (dId != null) {
-                        d.setDeliveryNumber__c(dId);
-                        resolvedDelivery++;
-                    } else {
-                        logger.info("MYSE-16 未找到发货单 delivery__c: delivery__c=" + shipNo + "（仅存文本 delivery__c）");
-                    }
+                String shipNo = trimToNull(asString(item, "SHIPNUMBER"));
+                d.setDelivery__c(shipNo == null ? null : shipNo + positionSuffix);
+                Long deliveryId = context.repository.resolveByField("delivery__c", "delivery__c", shipNo, cache);
+                d.setDeliveryNumber__c(deliveryId);
+                if (deliveryId != null) {
+                    resolvedDelivery++;
+                } else if (shipNo != null) {
+                    logger.info("MYSE-16 未找到发货单 delivery__c: delivery__c=" + shipNo + "（仅存文本）");
                 }
 
                 details.add(d);

@@ -17,6 +17,8 @@ import com.rkhd.platform.sdk.service.XObjectService;
 import com.rkhd.platform.sdk.service.XoqlService;
 import other.myse.messagecenter.utils.HttpUtil;
 import other.myse.messagecenter.utils.PermissionChangeGuard;
+import other.myse.messagecenter.utils.SubscriptionMessageScope;
+import other.myse.messagecenter.utils.TodoMessageScope;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -53,6 +55,12 @@ public class MessageCenterReadAllApi {
 
     @RestMapping(value = "/readAll", method = RequestMethod.POST)
     public String execute(@RestBeanParam(name = "json") String body) {
+        String response = handleExecute(body);
+        logger.info("MessageCenterReadAllApi.execute 出参: " + response);
+        return response;
+    }
+
+    private String handleExecute(String body) {
         try {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑
             String guard = PermissionChangeGuard.checkPermissionChanged(TAG);
@@ -91,6 +99,9 @@ public class MessageCenterReadAllApi {
             // 构造 WHERE 条件（固定追加未读 + 排除公告）
             List<String> conditions = new ArrayList<>();
             conditions.add("ownerId = " + userId);
+            Long currentUserId = PermissionChangeGuard.currentUserId(TAG);
+            conditions.add(SubscriptionMessageScope.forUser(currentUserId));
+            conditions.add(TodoMessageScope.forUser(currentUserId));
             conditions.add("account__c IN (" + joinIds(accountIds) + ")");
             conditions.add("isRead__c = 2");        // 只处理未读
             conditions.add("messageType__c != 4");  // 排除公告

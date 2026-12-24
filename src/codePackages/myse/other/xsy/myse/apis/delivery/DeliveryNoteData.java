@@ -30,6 +30,8 @@ public final class DeliveryNoteData {
         Map<String, Long> orderByNo = new HashMap<>();
         /** region__c.provinceCode__c（省份代码） → provinceName__c */
         Map<String, String> provinceByCode = new HashMap<>();
+        /** shippingPoint__c.name（发运地点代码，大写） → shipToDesc__c（发运地点描述） */
+        Map<String, String> shippingPointByCode = new HashMap<>();
         /** orderId → (posicion__c → orderDetail__c.id) */
         Map<Long, Map<String, Long>> orderPosByOrder = new HashMap<>();
         /** 发货单 id → deliveryDetail__c 明细 id 列表 */

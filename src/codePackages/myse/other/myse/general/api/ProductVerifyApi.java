@@ -7,8 +7,10 @@ import com.rkhd.platform.sdk.api.annotations.RequestMethod;
 import com.rkhd.platform.sdk.api.annotations.RestApi;
 import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
 import com.rkhd.platform.sdk.api.annotations.RestMapping;
+import com.rkhd.platform.sdk.exception.ApiEntityServiceException;
 import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
+import com.rkhd.platform.sdk.service.XObjectService;
 import other.myse.general.utils.HttpUtil;
 import other.myse.general.utils.PermissionChangeGuard;
 import other.myse.general.utils.XoqlHelper;
@@ -23,10 +25,10 @@ import java.util.Set;
 
 /**
  * 产品批量校验：POST /rest/data/v2.0/scripts/api/general/product/verify
- * operateType=priceQuery（默认）：①不存在 → ②02渠道非选型 → ③价格货期黑白名单 → ④客户销售组织 → ⑤DChain。
+ * operateType=priceQuery（默认）：①不存在 → ②仅02渠道且为选型产品 → ③价格货期黑白名单 → ④客户销售组织 → ⑤DChain。
  * operateType=quoteCreate（报价单）：①不存在 → ②报价单黑白名单 → ③客户销售组织 → ④DChain → ⑤Attr6(internetSales__c)。
  * operateType=orderCreate（订单）：①不存在 → ②仅02渠道 → ③订单黑白名单 → ④客户销售组织 → ⑤DChain → ⑥Attr6(internetSales__c)。
- * operateType=specialPriceQuery（特价申请单）：仅校验产品是否存在，其余（渠道/黑白名单/客户销售组织/DChain/Attr6）全部跳过。
+ * operateType=specialPriceQuery（特价申请单）：①不存在 → ②客户销售组织；跳过渠道、黑白名单、DChain 和 Attr6。
  */
 @RestApi(baseUrl = "/general")
 public class ProductVerifyApi {
@@ -60,13 +62,18 @@ public class ProductVerifyApi {
     private static final String DCHAIN_EXEMPT = "Y6";
     private static final String DICT_MATERIAL_LOCK = "物料锁采购状态表";
     private static final long DICT_CACHE_TTL = 30L * 60L * 1000L;
-    private static final int SEC_ENTITY = 1;
 
     private static volatile Map<String, String> lockMsgCache = null;
     private static volatile long lockMsgCacheTime = 0L;
 
     @RestMapping(value = "/product/verify", method = RequestMethod.POST)
     public String execute(@RestBeanParam(name = "json") String body) {
+        String response = handleExecute(body);
+        logger.info("ProductVerifyApi.execute 出参: " + response);
+        return response;
+    }
+
+    private String handleExecute(String body) {
         long start = System.currentTimeMillis();
         logger.info(TAG + " 入参: body=" + abbreviate(body));
         try {
@@ -123,6 +130,9 @@ public class ProductVerifyApi {
             Map<Long, String> priceMap = queryPrices(productIds);
             Set<Long> accountOrgs = queryAccountSalesOrgIds(accountId);
             Set<Long> custOrgs = intersect(accountOrgs, entity.saleOrgIds);
+            // 销售组织维度的规则只匹配本次请求的销售组织。
+            long requestedSalesOrgId = toLong(salesOrgId);
+            String ruleSalesOrgId = custOrgs.contains(requestedSalesOrgId) ? Long.toString(requestedSalesOrgId) : "";
             String bwField = (quoteMode || orderMode) ? FLAG_QUOTE : FLAG_PRICE;
             List<JSONObject> bwRules = specialPriceMode ? new ArrayList<JSONObject>() : queryEnabledBwRules(bwField);
 
@@ -132,7 +142,7 @@ public class ProductVerifyApi {
 
             JSONArray result = new JSONArray();
             for (JSONObject item : inputList) {
-                result.add(verifyOne(item, products, orgMap, priceMap, entity, accountId, accountOrgs,
+                result.add(verifyOne(item, products, orgMap, priceMap, entity, accountId, ruleSalesOrgId, accountOrgs,
                         custOrgs, bwRules, quoteMode, orderMode, specialPriceMode, bwField));
             }
 
@@ -159,7 +169,7 @@ public class ProductVerifyApi {
 
     private JSONObject verifyOne(JSONObject item, Map<String, JSONObject> products,
                                  Map<Long, List<JSONObject>> orgMap, Map<Long, String> priceMap,
-                                 EntityScope entity, String accountId, Set<Long> accountOrgs,
+                                 EntityScope entity, String accountId, String ruleSalesOrgId, Set<Long> accountOrgs,
                                  Set<Long> custOrgs, List<JSONObject> bwRules,
                                  boolean quoteMode, boolean orderMode, boolean specialPriceMode, String bwField) {
         String name = trim(item.getString("productName"));
@@ -173,31 +183,27 @@ public class ProductVerifyApi {
         if (orgs == null) orgs = new ArrayList<JSONObject>();
         List<JSONObject> entityOrgs = filterOrgs(orgs, entity.saleOrgIdSet);
         logger.info(TAG + " 明细: item=" + name + ", pid=" + pid + ", orgs=" + describeOrgs(orgs)
-                + ", entityOrgs=" + describeOrgs(entityOrgs) + ", custOrgs=" + custOrgs
-                + ", entitySec=" + entity.sec);
+                + ", entityOrgs=" + describeOrgs(entityOrgs) + ", custOrgs=" + custOrgs);
 
-        // 特价申请单（specialPriceQuery）：仅校验产品是否存在，其余校验（渠道/黑白名单/客户销售组织/DChain/Attr6）全部跳过。
-        if (specialPriceMode) {
-            return buildResult(item, true, "", "", buildProductInfo(detail, orgs, priceMap.get(pid)));
-        }
+        if (!specialPriceMode) {
+            // 价格货期查询只拦截仅02渠道的选型产品。订单创建只要仅属02渠道即拦截。
+            if (orderMode && isOnly02Channel(orgs)) {
+                logger.info(TAG + " 拦截[订单-仅02渠道]: item=" + name + ", pid=" + pid + ", orgs=" + describeOrgs(orgs));
+                return buildResult(item, false, MSG_ORDER_CHANNEL, "", buildProductInfo(detail, orgs, priceMap.get(pid)));
+            }
+            if (!quoteMode && !orderMode && isOnly02Channel(orgs) && isTrue(detail.get("kzkfg__c"))) {
+                logger.info(TAG + " 拦截[查询-仅02渠道且为选型产品]: item=" + name + ", pid=" + pid
+                        + ", kzkfg=" + str(detail, "kzkfg__c") + ", orgs=" + describeOrgs(orgs));
+                return buildResult(item, false, MSG_CHANNEL_02, "", buildProductInfo(detail, orgs, priceMap.get(pid)));
+            }
 
-        // 价格货期：仅02渠道且非选型时拦截；报价单创建跳过渠道；订单创建只要仅属02渠道即拦截。
-        if (orderMode && isOnly02Channel(orgs)) {
-            logger.info(TAG + " 拦截[订单-仅02渠道]: item=" + name + ", pid=" + pid + ", orgs=" + describeOrgs(orgs));
-            return buildResult(item, false, MSG_ORDER_CHANNEL, "", buildProductInfo(detail, orgs, priceMap.get(pid)));
-        }
-        if (!quoteMode && !orderMode && isOnly02NonConfigurable(orgs, detail)) {
-            logger.info(TAG + " 拦截[查询-仅02渠道非选型]: item=" + name + ", pid=" + pid
-                    + ", kzkfg=" + str(detail, "kzkfg__c") + ", orgs=" + describeOrgs(orgs));
-            return buildResult(item, false, MSG_CHANNEL_02, "", buildProductInfo(detail, orgs, priceMap.get(pid)));
-        }
-
-        String mpg = getMpg(entityOrgs.isEmpty() ? orgs : entityOrgs);
-        if (!allowBw(bwRules, entity, accountId, custOrgs, String.valueOf(pid), mpg, bwField)) {
-            String message = orderMode ? MSG_ORDER_BW : (quoteMode ? MSG_QUOTE_BW : MSG_BW);
-            logger.info(TAG + " 拦截[黑白名单]: item=" + name + ", pid=" + pid + ", mpg=" + mpg
-                    + ", bwField=" + bwField + ", accountId=" + accountId);
-            return buildResult(item, false, message, "", buildProductInfo(detail, orgs, priceMap.get(pid)));
+            String mpg = getMpg(entityOrgs.isEmpty() ? orgs : entityOrgs);
+            if (!allowBw(bwRules, entity, accountId, ruleSalesOrgId, String.valueOf(pid), mpg, bwField)) {
+                String message = orderMode ? MSG_ORDER_BW : (quoteMode ? MSG_QUOTE_BW : MSG_BW);
+                logger.info(TAG + " 拦截[黑白名单]: item=" + name + ", pid=" + pid + ", mpg=" + mpg
+                        + ", bwField=" + bwField + ", accountId=" + accountId + ", ruleSalesOrgId=" + ruleSalesOrgId);
+                return buildResult(item, false, message, "", buildProductInfo(detail, orgs, priceMap.get(pid)));
+            }
         }
 
         List<JSONObject> matchedOrgs = filterOrgs(orgs, custOrgs);
@@ -207,6 +213,11 @@ public class ProductVerifyApi {
             return buildResult(item, false, MSG_NO_SALES_ORG, "", buildProductInfo(detail, orgs, priceMap.get(pid)));
         }
 
+        // 特价申请单通过客户销售组织校验后直接返回，跳过 DChain、Attr6。
+        if (specialPriceMode) {
+            return buildResult(item, true, "", "", buildProductInfo(detail, orgs, priceMap.get(pid)));
+        }
+
         List<JSONObject> scope = !matchedOrgs.isEmpty() ? matchedOrgs : entityOrgs;
         String blocked = findBlockedDChain(scope);
         if (blocked != null) {
@@ -214,11 +225,14 @@ public class ProductVerifyApi {
             return buildResult(item, false, getLockMessage(blocked), blocked, buildProductInfo(detail, scope, priceMap.get(pid)));
         }
 
-        // 报价和订单创建共用 Attr6 校验，价格货期查询跳过。
-        if ((quoteMode || orderMode) && isAttr6Blocked(scope)) {
-            logger.info(TAG + " 拦截[Attr6不可mySE下单]: item=" + name + ", pid=" + pid
-                    + ", scope=" + describeOrgs(scope));
-            return buildResult(item, false, "订货号" + name + "不允许在mySE下单，请联系销售咨询。", "", buildProductInfo(detail, scope, priceMap.get(pid)));
+        if (quoteMode || orderMode) {
+            List<JSONObject> eligibleOrgs = filterOrderableOrgs(scope);
+            if (!scope.isEmpty() && eligibleOrgs.isEmpty()) {
+                logger.info(TAG + " 拦截[Attr6不可mySE下单]: item=" + name + ", pid=" + pid
+                        + ", scope=" + describeOrgs(scope));
+                return buildResult(item, false, "订货号" + name + "不允许在mySE下单，请联系销售咨询。", "", buildProductInfo(detail, scope, priceMap.get(pid)));
+            }
+            scope = eligibleOrgs;
         }
 
         return buildResult(item, true, "", "", buildProductInfo(detail, scope, priceMap.get(pid)));
@@ -233,7 +247,12 @@ public class ProductVerifyApi {
         out.put("valid", valid);
         out.put("message", message);
         out.put("errorCode", errorCode == null ? "" : errorCode);
-        if (productInfo != null) out.put("productInfo", productInfo);
+        if (productInfo != null) {
+            if (!valid) {
+                productInfo.put("disChannel", new JSONArray());
+            }
+            out.put("productInfo", productInfo);
+        }
         return out;
     }
 
@@ -242,13 +261,9 @@ public class ProductVerifyApi {
         return !channels.contains(CHANNEL_01) && channels.contains(CHANNEL_02);
     }
 
-    private boolean isOnly02NonConfigurable(List<JSONObject> orgs, JSONObject detail) {
-        return isOnly02Channel(orgs) && !isTrue(detail.get("kzkfg__c"));
-    }
-
-    /** 命中 Y 放行、N 拦截；未命中 SEC 放行、其它实体拦截；当前实体无 Y/N 规则则放行。 */
+    /** 命中 N 拦截；未命中且当前交易实体首条为 Y 时拦截；N/A 始终通过本步。 */
     private boolean allowBw(List<JSONObject> rules, EntityScope entity,
-                            String accountId, Set<Long> salesOrgIds,
+                            String accountId, String salesOrgId,
                             String productId, String mpg, String flagField) {
         if (rules == null || rules.isEmpty()) return true;
         List<JSONObject> scoped = new ArrayList<JSONObject>();
@@ -258,29 +273,28 @@ public class ProductVerifyApi {
         if (scoped.isEmpty()) return true;
 
         JSONObject hit = findRule(scoped, accountId, "", productId, "");
-        if (hit == null) {
-            for (Long so : salesOrgIds) {
-                hit = findRule(scoped, "", String.valueOf(so), productId, "");
-                if (hit != null) break;
-            }
+        if (hit == null && !salesOrgId.isEmpty()) {
+            hit = findRule(scoped, "", salesOrgId, productId, "");
         }
         if (hit == null && !mpg.isEmpty()) {
             hit = findRule(scoped, accountId, "", "", mpg);
         }
-        if (hit == null && !mpg.isEmpty()) {
-            for (Long so : salesOrgIds) {
-                hit = findRule(scoped, "", String.valueOf(so), "", mpg);
-                if (hit != null) break;
-            }
+        if (hit == null && !salesOrgId.isEmpty() && !mpg.isEmpty()) {
+            hit = findRule(scoped, "", salesOrgId, "", mpg);
         }
         if (hit != null) {
-            boolean allow = isAllowFlag(firstStr(hit, flagField));
+            String flag = firstStr(hit, flagField);
+            boolean allow = !isDenyFlag(flag);
             logger.info(TAG + " 黑白名单命中: ruleId=" + hit.get("id") + ", flagField=" + flagField
-                    + ", flag=" + firstStr(hit, flagField) + ", allow=" + allow);
+                    + ", flag=" + flag + ", allow=" + allow);
             return allow;
         }
-        logger.info(TAG + " 黑白名单未命中, 按实体兜底放行: entitySec=" + entity.sec);
-        return entity.sec;
+        JSONObject firstRule = scoped.get(0);
+        String flag = firstStr(firstRule, flagField);
+        boolean allow = !isAllowFlag(flag);
+        logger.info(TAG + " 黑白名单未命中，按交易实体首条有效规则兜底: ruleId=" + firstRule.get("id")
+                + ", flagField=" + flagField + ", flag=" + flag + ", allow=" + allow);
+        return allow;
     }
 
     private JSONObject findRule(List<JSONObject> rules, String accountId, String salesOrgId,
@@ -303,17 +317,16 @@ public class ProductVerifyApi {
 
     private List<JSONObject> queryEnabledBwRules(String flagField) {
         List<JSONObject> rows = queryRows("黑白名单", "SELECT id, entity__c, purchaseId__c, salesOrg__c, mpg__c, catelogNumber__c, priceQuery__c, orderCreation__c "
-                + "FROM blkWhtList__c WHERE " + flagField + " IS NOT NULL "
-                + "ORDER BY updatedAt DESC, createdAt DESC LIMIT 0, 1000");
+                + "FROM blkWhtList__c WHERE isEnable__c = 1 AND " + flagField + " IS NOT NULL "
+                + "ORDER BY updatedAt DESC, createdAt DESC, id DESC LIMIT 0, 1000");
         List<JSONObject> enabled = new ArrayList<JSONObject>();
         for (JSONObject row : rows) {
             String flag = firstStr(row, flagField).trim();
-            if ("Y".equalsIgnoreCase(flag) || "N".equalsIgnoreCase(flag)
-                    || "1".equals(flag) || "2".equals(flag)) {
+            if (isAllowFlag(flag) || isDenyFlag(flag) || "N/A".equalsIgnoreCase(flag) || "3".equals(flag)) {
                 enabled.add(row);
             }
         }
-        logger.info(TAG + " 黑白名单: 原始规则=" + rows.size() + ", 启用规则=" + enabled.size());
+        logger.info(TAG + " 黑白名单: 查询条数=" + rows.size() + ", 有效规则=" + enabled.size());
         return enabled;
     }
 
@@ -332,7 +345,6 @@ public class ProductVerifyApi {
 
     private EntityScope queryEntityScope(List<Integer> entityCodes) {
         EntityScope scope = new EntityScope();
-        scope.sec = entityCodes.contains(Integer.valueOf(SEC_ENTITY));
         List<JSONObject> rows = queryRows("交易实体销售组织", "SELECT id, Eentity__c FROM saleorg__c WHERE Eentity__c IN ("
                 + joinInts(entityCodes) + ")");
         for (JSONObject row : rows) {
@@ -343,8 +355,7 @@ public class ProductVerifyApi {
             }
             addLabels(scope.labels, row.get("Eentity__c"));
         }
-        logger.info(TAG + " 交易实体销售组织: 实体码=" + entityCodes + ", 销售组织=" + scope.saleOrgIds.size()
-                + ", isSec=" + scope.sec);
+        logger.info(TAG + " 交易实体销售组织: 实体码=" + entityCodes + ", 销售组织=" + scope.saleOrgIds.size());
         return scope;
     }
 
@@ -427,13 +438,17 @@ public class ProductVerifyApi {
         if (orgs == null || orgs.isEmpty()) return null;
         String blockedCode = null;
         for (JSONObject org : orgs) {
-            String code = trim(str(org, "distriStatus__c"));
+            String code = str(org, "distriStatus__c");
             // 只要存在一个可售（Y6）或未维护状态，就不能判定为全部冻结。
-            if (code.isEmpty() || DCHAIN_EXEMPT.equalsIgnoreCase(code)) return null;
+            if (isDChainAllowed(code)) return null;
             if (blockedCode == null) blockedCode = code;
         }
         // 只有所有销售组织的 DChain Status 都是冻结状态时才拦截。
         return blockedCode;
+    }
+
+    private boolean isDChainAllowed(String status) {
+        return status.isEmpty() || DCHAIN_EXEMPT.equalsIgnoreCase(status);
     }
 
     private String getLockMessage(String code) {
@@ -505,13 +520,12 @@ public class ProductVerifyApi {
         JSONObject firstOrg = null;
         if (orgs != null) {
             for (JSONObject org : orgs) {
-                String dchain = trim(str(org, "distriStatus__c"));
                 // 仅返回未冻结销售组织（Y6 或未维护状态）的渠道。
-                if (!dchain.isEmpty() && !DCHAIN_EXEMPT.equalsIgnoreCase(dchain)) continue;
+                if (!isDChainAllowed(str(org, "distriStatus__c"))) continue;
                 if (firstOrg == null) firstOrg = org;
-                JSONArray dc = org.getJSONArray("disChannel__c");
-                if (dc != null && !dc.isEmpty()) {
-                    disChannels.add(dc.getString(0));
+                String channel = firstStr(org, "disChannel__c").trim();
+                if (!channel.isEmpty()) {
+                    disChannels.add(channel);
                 }
             }
         }
@@ -618,20 +632,26 @@ public class ProductVerifyApi {
         return OP_PRICE;
     }
 
-    /** 适用销售组织中任一条 Attr6 为空或 0，或 DChain 为 TP，即拦截。 */
-    private boolean isAttr6Blocked(List<JSONObject> orgs) {
-        if (orgs == null || orgs.isEmpty()) return false;
+    /** 同一条渠道记录必须同时通过 DChain 和 Attr6 校验。 */
+    private List<JSONObject> filterOrderableOrgs(List<JSONObject> orgs) {
+        List<JSONObject> eligible = new ArrayList<>();
         for (JSONObject org : orgs) {
-            String v = trim(str(org, "internetSales__c"));
-            String dchain = trim(str(org, "distriStatus__c"));
-            if (v.isEmpty() || "0".equals(v)||"TP".equals(dchain)) return true;
+            String attr6 = str(org, "internetSales__c");
+            if (isDChainAllowed(str(org, "distriStatus__c")) && !attr6.isEmpty() && !"0".equals(attr6)) {
+                eligible.add(org);
+            }
         }
-        return false;
+        return eligible;
     }
 
     private boolean isAllowFlag(String v) {
         String s = trim(v);
         return "Y".equalsIgnoreCase(s) || "1".equals(s);
+    }
+
+    private boolean isDenyFlag(String v) {
+        String s = trim(v);
+        return "N".equalsIgnoreCase(s) || "2".equals(s);
     }
 
     private boolean isTrue(Object v) {
@@ -704,6 +724,5 @@ public class ProductVerifyApi {
         private final List<Long> saleOrgIds = new ArrayList<Long>();
         private final Set<Long> saleOrgIdSet = new HashSet<Long>();
         private final Set<String> labels = new HashSet<String>();
-        private boolean sec;
     }
 }

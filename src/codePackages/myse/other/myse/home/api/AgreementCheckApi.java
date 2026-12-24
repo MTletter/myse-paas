@@ -45,6 +45,12 @@ public class AgreementCheckApi {
      */
     @RestMapping(value = "/agreement/check", method = RequestMethod.POST)
     public String execute(@RestBeanParam(name = "json") String body) {
+        String response = handleExecute(body);
+        logger.info("AgreementCheckApi.execute 出参: " + response);
+        return response;
+    }
+
+    private String handleExecute(String body) {
         try {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑
             String guard = PermissionChangeGuard.checkPermissionChanged("AgreementCheckApi");

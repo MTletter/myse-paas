@@ -17,6 +17,7 @@ import com.rkhd.platform.sdk.service.XoqlService;
 import org.apache.commons.lang.StringUtils;
 import other.myse.home.utils.HttpUtil;
 import other.myse.home.utils.PermissionChangeGuard;
+import other.myse.home.utils.TodoTaskFilter;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -29,7 +30,7 @@ import java.util.Set;
  * 首页待办事项分页查询接口
  * <p>
  * 数据源由废弃的 todoTask__c 切换为消息中心 messageCenter__c：
- * 只取「消息类型 = 1 待办事项」的记录，按客户（account__c）+ 可选接收人（ownerId）过滤，
+ * 只取「消息类型 = 1 待办事项」的记录。待解单按客户过滤，待确认和待审批还须匹配当前用户（ownerId）。
  * 排序按发布时间（publishTime__c）倒序，返回结构与改造前保持一致（id/todoDesc/todoType/billType/dataId/updateDate）。
  * </p>
  * <p>
@@ -43,8 +44,7 @@ import java.util.Set;
  * </ul>
  * </p>
  * <p>
- * 入参：pageNum、pageSize、accountIds（必传，数组）、userId（可选，待审批类传，按接收人过滤）、
- * todoType（可选 1/2/3）、billType（可选 1~5，转成 objectKey__c 过滤）。
+ * 入参：pageNum、pageSize、accountIds（必传，数组）、todoTypes（可选 1/2/3 数组）。
  * 已读状态不参与过滤（已读/未读都返回）。
  * </p>
  * <p>销售易 API 路径：POST /rest/data/v2.0/scripts/api/home/todo/list</p>
@@ -103,6 +103,12 @@ public class TodoTaskApi {
 
     @RestMapping(value = "/todo/list", method = RequestMethod.POST)
     public String execute(@RestBeanParam(name = "json") String body) {
+        String response = handleExecute(body);
+        logger.info("TodoTaskApi.execute 出参: " + response);
+        return response;
+    }
+
+    private String handleExecute(String body) {
         try {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑
             String guard = PermissionChangeGuard.checkPermissionChanged(TAG);
@@ -132,14 +138,13 @@ public class TodoTaskApi {
             if (accountIds.isEmpty()) {
                 return HttpUtil.fail("PARAM_ERROR", "accountIds 为必传参数（客户 id 数组）").toJSONString();
             }
-            // userId：可选；待审批类由前端传，按消息接收人（审批人）过滤
-//            Long userId = req.getLong("userId");
+            // 个人待办的收件人以平台登录用户为准。
             Long userId = ScriptRuntimeContext.instance().getUserId();
 
             JSONArray todoTypes = req.getJSONArray("todoTypes");
 
             logger.info(TAG + " 入参: pageNum=" + pageNum + " pageSize=" + pageSize
-                    + " accountIds=" + accountIds + " todoTypes=" + todoTypes );
+                    + " accountIds=" + accountIds + " todoTypes=" + todoTypes + " userId=" + userId);
 
             List<String> conditions = new ArrayList<>();
             // 固定条件：消息类型 = 待办事项
@@ -148,7 +153,7 @@ public class TodoTaskApi {
             conditions.add("account__c IN (" + joinIds(accountIds) + ")");
             // 待处理
             conditions.add("isHandle__c = 2");
-
+            conditions.add(TodoTaskFilter.recipientScope(userId));
 
             if (todoTypes != null && todoTypes.size() > 0) {
                 conditions.add("todoType__c IN (" + StringUtils.join(todoTypes.toJavaList(Integer.class),",") + ")");

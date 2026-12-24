@@ -33,6 +33,12 @@ public class ProductCarouselApi {
 
     @RestMapping(value = "/carousel/list", method = RequestMethod.POST)
     public String execute() {
+        String response = handleExecute();
+        logger.info("ProductCarouselApi.execute 出参: " + response);
+        return response;
+    }
+
+    private String handleExecute() {
         try {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑
             String guard = PermissionChangeGuard.checkPermissionChanged("ProductCarouselApi");

@@ -5,6 +5,7 @@ import com.alibaba.fastjson.JSONObject;
 import com.rkhd.platform.sdk.data.model.Order__c;
 import com.rkhd.platform.sdk.data.model.OrderDetail__c;
 import com.rkhd.platform.sdk.exception.CustomConfigException;
+import com.rkhd.platform.sdk.model.XObject;
 import com.rkhd.platform.sdk.service.CustomConfigService;
 import java.util.*;
 
@@ -59,6 +60,7 @@ abstract class OrderPushSupport extends SapPushBaseApi {
         String returnMsg;
         Long orderId;
         Long accountId;
+        boolean orderWritten;
         Long sourceQuoteId;
         String sourceQuoteVerifier;
         String verifierName;
@@ -77,6 +79,8 @@ abstract class OrderPushSupport extends SapPushBaseApi {
         Integer posKey;
         Long rdd;
         Long pd;
+        String subscribedStatusChange;
+        String subscribedPromiseDateChange;
         boolean written;
     }
     protected static class ExistingDetail {
@@ -84,21 +88,6 @@ abstract class OrderPushSupport extends SapPushBaseApi {
         Long requestedDeliveryDate;
         Long promiseDate;
         Integer lineItemStatus__c;
-        Boolean subscribe__c;
-    }
-    protected String normalizeKunnr(String s) {
-        if (s == null) {
-            return null;
-        }
-        String v = s.trim();
-        if (v.isEmpty()) {
-            return null;
-        }
-        try {
-            return String.valueOf(Long.parseLong(v));
-        } catch (Exception e) {
-            return v;
-        }
     }
     protected String shipToKey(Long accountId, String kunnr) {
         return accountId + "#" + normalizeKunnr(kunnr);
@@ -123,22 +112,10 @@ abstract class OrderPushSupport extends SapPushBaseApi {
         }
         return SAP_CREDIT_STATUS_TO_CODE.get(sapStatus.trim().toUpperCase(Locale.ROOT).replace(" ", ""));
     }
-    protected void setIfPresent(Order__c o, String sapValue, String field, Doc doc) {
-        String v = trimToNull(sapValue);
-        if (v == null) {
-            return;
-        }
-        o.setAttribute(field, v);
-        logger.info(TAG + " 订单写入 " + field + "=" + v + ", orderNumber=" + doc.orderNumber);
+    protected void setSapFlag(XObject record, String sapValue, String field, Doc doc, String pos) {
+        String value = trimToNull(sapValue);
+        record.setAttribute(field, value);
+        logger.info(TAG + " 写入 " + field + "=" + value + ", orderNumber=" + doc.orderNumber
+                + (pos == null ? "" : ", 行号=" + pos));
     }
-    protected void setIfPresent(OrderDetail__c d, String sapValue, String field, Doc doc, String pos) {
-        String v = trimToNull(sapValue);
-        if (v == null) {
-            return;
-        }
-        d.setAttribute(field, v);
-        logger.info(TAG + " 明细行写入 " + field + "=" + v
-                + ", orderNumber=" + doc.orderNumber + ", 行号=" + pos);
-    }
-
 }

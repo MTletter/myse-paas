@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import other.xsy.myse.utils.SapBatchWrite;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
@@ -60,8 +61,8 @@ public final class DeliveryNoteWriter {
             }
             try {
                 BatchOperateResult br = insert
-                        ? XObjectService.instance().insert(objs, true, true)
-                        : XObjectService.instance().update(objs, true, true);
+                        ? SapBatchWrite.insert(objs, true, true)
+                        : SapBatchWrite.update(objs, true, true);
                 List<OperateResult> ops = br == null ? null : br.getOperateResults();
                 for (int k = 0; k < part.size(); k++) {
                     OperateResult op = (ops != null && k < ops.size()) ? ops.get(k) : null;
@@ -136,7 +137,7 @@ public final class DeliveryNoteWriter {
             }
             p.insertedPackCount = p.packs.size();
         }
-        int insertedPacks = BatchOperateUtils.batchInsert(packInsert, "装箱单明细", errors);
+        int insertedPacks = BatchOperateUtils.batchInsertSapRecords(packInsert, "装箱单明细", errors);
 
         // 回填出参
         for (PreparedDelivery p : prepared) {
@@ -166,7 +167,7 @@ public final class DeliveryNoteWriter {
                 records.add(line.record);
             }
             try {
-                BatchOperateResult br = XObjectService.instance().insert(records, true, true);
+                BatchOperateResult br = SapBatchWrite.insert(records, true, true);
                 if (br == null || !Boolean.TRUE.equals(br.getSuccess())) {
                     BatchOperateUtils.addError(errors, "批量插入" + label + "整批失败: "
                             + (br == null ? "无返回" : br.getErrorMessage()));

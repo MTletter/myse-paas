@@ -49,6 +49,10 @@ public class Myse01PaQueryApi  {
 
     @RestMapping(value = "/pa/query", method = RequestMethod.POST)
     public String execute(@RestBeanParam(name="json") String body) {
+        return other.xsy.myse.utils.ApiLog.invoke("MYSE-01", body, () -> handleExecute(body));
+    }
+
+    private String handleExecute(String body) {
         try {
             // 从 Request 中获取 request body
             if (body == null || body.isEmpty()) {

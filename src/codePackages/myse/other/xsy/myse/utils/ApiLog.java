@@ -7,7 +7,7 @@ import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
 import java.util.function.Supplier;
 
-/** 接口边界日志：标识、定位字段、结果及耗时；报文正文由调试日志查看。 */
+/** 接口边界日志：标识、定位字段、完整响应及耗时。 */
 public final class ApiLog {
     private static final Logger logger = LoggerFactory.getLogger();
     private static final String[] KEYS = {"id", "quoteId", "orderId", "accountId", "dnNumber", "invNumber",
@@ -23,7 +23,8 @@ public final class ApiLog {
         try {
             String result = action.get();
             logger.info(tag + " 请求结束 trace=" + trace + " elapsedMs="
-                    + (System.nanoTime() - start) / 1000000L + " " + summary(result));
+                    + (System.nanoTime() - start) / 1000000L + " " + summary(result)
+                    + " 出参: " + result);
             return result;
         } catch (RuntimeException e) {
             logger.error(tag + " 请求异常 trace=" + trace + " elapsedMs="

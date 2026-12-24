@@ -49,6 +49,12 @@ public class ProformaInvoiceApi {
     // ===================== 1. 形式发票列表 =====================
     @RestMapping(value = "/list", method = RequestMethod.POST)
     public String list(@RestBeanParam(name = "json") String body) {
+        String response = handleList(body);
+        logger.info("ProformaInvoiceApi.list 出参: " + response);
+        return response;
+    }
+
+    private String handleList(String body) {
         try {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑
             String guard = PermissionChangeGuard.checkPermissionChanged("ProformaInvoiceApi");
@@ -100,7 +106,8 @@ public class ProformaInvoiceApi {
                 conditions.add("name LIKE '%" + escapeLike(invoiceNo.trim()) + "%'");
             }
             if (deliveryNoteNo != null && !deliveryNoteNo.trim().isEmpty()) {
-                conditions.add("deliveryNoteId__c LIKE '%" + escapeLike(deliveryNoteNo.trim()) + "%'");
+                // deliveryNoteId__c 是 lookup(delivery__c)，存的是发货单 id，发货单号在 delivery.name，须点号访问
+                conditions.add("deliveryNoteId__c.name LIKE '%" + escapeLike(deliveryNoteNo.trim()) + "%'");
             }
             if (dateStart != null && !dateStart.isEmpty()) {
                 conditions.add("dateCreate__c >= '" + dateStart + "'");
@@ -109,19 +116,15 @@ public class ProformaInvoiceApi {
                 conditions.add("dateCreate__c <= '" + dateEnd + "'");
             }
 
-            // 明细字段筛选：EXISTS 子查询
+            // 明细字段筛选：XOQL 不支持 EXISTS/子查询，改为两步——先查明细反查发票 id，再 IN
             if (orderNo != null && !orderNo.trim().isEmpty()) {
-                conditions.add("EXISTS (SELECT 1 FROM proformaInvoiceDetail__c d WHERE d.proformaInvoiceId__c = id AND d.orderNumber__c LIKE '%"
-                        + escapeLike(orderNo.trim()) + "%')");
+                conditions.add(idInDetail("orderNumberAutoGenerate__c LIKE '%" + escapeLike(orderNo.trim()) + "%'"));
             }
             if (purchaseNo != null && !purchaseNo.trim().isEmpty()) {
-                conditions.add("EXISTS (SELECT 1 FROM proformaInvoiceDetail__c d WHERE d.proformaInvoiceId__c = id AND d.delivery__c LIKE '%"
-                        + escapeLike(purchaseNo.trim()) + "%')");
+                conditions.add(idInDetail("delivery__c LIKE '%" + escapeLike(purchaseNo.trim()) + "%'"));
             }
             if (orderItemNo != null && !orderItemNo.trim().isEmpty()) {
-                // 订货号：catalogNumber__c 是 product lookup，需通过产品名匹配
-                conditions.add("EXISTS (SELECT 1 FROM proformaInvoiceDetail__c d WHERE d.proformaInvoiceId__c = id AND d.catalogNumber__c IN (SELECT p.id FROM product p WHERE p.productName LIKE '%"
-                        + escapeLike(orderItemNo.trim()) + "%'))");
+                conditions.add(idInDetail("catalogNumberName__c LIKE '%" + escapeLike(orderItemNo.trim()) + "%'"));
             }
 
             StringBuilder where = new StringBuilder();
@@ -207,6 +210,12 @@ public class ProformaInvoiceApi {
     // ===================== 2. 形式发票详情 =====================
     @RestMapping(value = "/detail", method = RequestMethod.POST)
     public String detail(@RestBeanParam(name = "json") String body) {
+        String response = handleDetail(body);
+        logger.info("ProformaInvoiceApi.detail 出参: " + response);
+        return response;
+    }
+
+    private String handleDetail(String body) {
         try {
             // 权限变化守卫：命中租户级缓存的变更标记 → 返回权限变化，不进入业务逻辑
             String guard = PermissionChangeGuard.checkPermissionChanged("ProformaInvoiceApi");
@@ -267,7 +276,7 @@ public class ProformaInvoiceApi {
             // 排序（可选）：作用于明细列表，默认 createdAt ASC
             String detailOrderBy = buildOrderBy(req.getJSONArray("sorts"), "createdAt ASC");
             String detailSql = "SELECT promiseDate__c, delivery__c, order__c, catalogNumber__c, quantity__c, "
-                    + " totalImport__c, dto__c, netImport__c "
+                    + " totalImport__c, dto__c, netImport__c,attr8__c "
                     + " FROM proformaInvoiceDetail__c WHERE proformaInvoiceId__c = '" + escapeSql(id.trim()) + "'"
                     + " ORDER BY " + detailOrderBy;
             QueryResult<JSONObject> detailRt = XoqlService.instance().query(detailSql);
@@ -301,6 +310,7 @@ public class ProformaInvoiceApi {
                     di.put("listPrice", d.get("totalImport__c"));                     // 列表价
                     di.put("discount", d.get("dto__c"));                              // 折扣
                     di.put("unitPriceAfterDiscount", d.get("netImport__c"));         // 折扣后单价
+                    di.put("attr8",d.get("attr8__c"));
                     detailList.add(di);
                 }
             }
@@ -318,6 +328,37 @@ public class ProformaInvoiceApi {
     }
 
     // ===================== 辅助方法 =====================
+
+    /**
+     * 明细字段筛选的条件构造：先查明细表反查形式发票 id 集合，再拼成主表 id IN (...)。
+     * 无匹配时返回 "id IN (0)"（主键不可能为 0，等价返回空）。
+     * XOQL 不支持 EXISTS/子查询，故用两步查询。
+     */
+    private String idInDetail(String detailWhere) {
+        Set<String> ids = new LinkedHashSet<>();
+        try {
+            String sql = "SELECT proformaInvoiceId__c FROM proformaInvoiceDetail__c WHERE " + detailWhere + " LIMIT 0, 1000";
+            QueryResult<JSONObject> rt = XoqlService.instance().query(sql);
+            if (rt != null && rt.getRecords() != null) {
+                for (Object o : rt.getRecords()) {
+                    JSONObject r = (JSONObject) o;
+                    Object pid = r.get("proformaInvoiceId__c");
+                    if (pid != null) {
+                        String s = String.valueOf(pid).trim();
+                        if (!s.isEmpty()) {
+                            ids.add(s);
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            logger.warn("明细反查形式发票id失败: " + detailWhere, e);
+        }
+        if (ids.isEmpty()) {
+            return "id IN (0)";
+        }
+        return "id IN (" + joinIds(new ArrayList<>(ids)) + ")";
+    }
 
     /**
      * 构建 ORDER BY 子句
