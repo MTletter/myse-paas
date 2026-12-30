@@ -3,7 +3,6 @@ package other.xsy.myse.apis.customer;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.api.annotations.*;
 import com.rkhd.platform.sdk.http.RkhdHttpClient;
 import com.rkhd.platform.sdk.http.RkhdHttpData;
 import com.rkhd.platform.sdk.model.QueryResult;
@@ -16,15 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import other.xsy.myse.apis.*;
-
-/** 查询和关联预取；保持原接口处理顺序与异常规则。 */
 final class CustomerMasterRepository extends CustomerMasterSupport {
-    private final CustomerMasterService context;
-
-    CustomerMasterRepository(CustomerMasterService context) {
-        this.context = context;
-    }
 
     Map<String, Long> findAccountIdsByKunnrs(List<String> kunnrs) {
         Map<String, Long> map = new HashMap<>();

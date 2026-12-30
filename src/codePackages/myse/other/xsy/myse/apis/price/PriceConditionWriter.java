@@ -1,21 +1,13 @@
 package other.xsy.myse.apis.price;
 
+import com.rkhd.platform.sdk.data.model.ProductPrice__c;
 import com.rkhd.platform.sdk.model.BatchOperateResult;
 import com.rkhd.platform.sdk.model.OperateResult;
 import com.rkhd.platform.sdk.service.XObjectService;
-import com.rkhd.platform.sdk.data.model.ProductPrice__c;
 
 import java.util.List;
 
-import other.xsy.myse.apis.*;
-
-/** 批量写入和回写；保持原接口处理顺序与异常规则。 */
 final class PriceConditionWriter extends PriceConditionSupport {
-    private final PriceConditionService context;
-
-    PriceConditionWriter(PriceConditionService context) {
-        this.context = context;
-    }
 
     int batchWrite(List<ProductPrice__c> objs, boolean isInsert) {
         String opName = isInsert ? "insert" : "update";

@@ -4,172 +4,164 @@ import com.alibaba.fastjson.JSONObject;
 import com.rkhd.platform.sdk.data.model.QuoteDetail__c;
 import com.rkhd.platform.sdk.data.model.Quote__c;
 import other.xsy.myse.utils.GlobalPickHelper;
+
+import java.util.Collections;
+import java.util.Map;
+
+import static other.xsy.myse.apis.push.SapDocumentValues.buildAddress;
+import static other.xsy.myse.apis.push.SapDocumentValues.decimal;
+import static other.xsy.myse.apis.push.SapDocumentValues.formatDate;
+import static other.xsy.myse.apis.push.SapDocumentValues.parseDate;
+import static other.xsy.myse.apis.push.SapDocumentValues.projectName;
+import static other.xsy.myse.apis.push.SapDocumentValues.quantity;
+import static other.xsy.myse.apis.push.SapDocumentValues.text;
 import static other.xsy.myse.utils.JsonValues.parseDateTime;
 
-import java.util.*;
-
-import other.xsy.myse.apis.*;
-
-/** 报文解析与实体构造；保持原接口处理顺序与异常规则。 */
 final class QuotationPushMapper extends QuotationPushSupport {
-    private final QuotationPushService context;
-
-    QuotationPushMapper(QuotationPushService context) {
-        this.context = context;
-    }
-
-    PendingQuote buildQuote(Doc doc, JSONObject existing, Map<String, Long> accountMap,
-                                    Map<String, Long> saleOrgMap, Map<String, Long> orderMap,
-                                    Map<String, Integer> statusOpts, Map<Integer, String> statusLabels) {
-        JSONObject hdr = doc.hdr;
+    PendingQuote buildQuote(Doc doc, References refs) {
+        JSONObject existing = refs.quotes.get(doc.orderNumber);
+        JSONObject header = doc.header;
         boolean isUpdate = existing != null;
 
         // 验证人：USERNAME → creatorOne__c（文本，存 SAP 登录号）
-        String verifier = trimToNull(hdr.getString("USERNAME"));
+        String verifier = text(header, "USERNAME");
         // 创建人：先用通用选项集(cjr__c)按 apiKey 匹配 → 命中取 label（如 NEW_MYSE_SYS → MYSE），
-        //        未命中则原样填 SAP 传的值（老板 2026-10-22 口径）
+        // 未命中则使用 SAP 原值。
         String creator = GlobalPickHelper.matchGlobalPick(GlobalPickHelper.PICK_CREATOR, verifier);
 
-        Quote__c q = new Quote__c();
+        Quote__c quote = new Quote__c();
         if (isUpdate) {
-            q.setId(existing.getLong("id"));
+            quote.setId(existing.getLong("id"));
             doc.quoteId = existing.getLong("id");
         } else {
-            q.setEntityType(QUOTE_BUSI_TYPE);
+            quote.setEntityType(QUOTE_BUSI_TYPE);
         }
-        q.setCreatorOne__c(creator);
-        q.setQuoteNumberAutoGenerate__c(doc.orderNumber);
-        q.setCreatedAt__c(parseDateTime(hdr.getString("CREATIONTIME")));
+        quote.setCreatorOne__c(creator);
+        quote.setQuoteNumberAutoGenerate__c(doc.orderNumber);
+        quote.setCreatedAt__c(parseDateTime(header.getString("CREATIONTIME")));
 
         // SAP 客户号和公司代码反查 CRM 关联。
-        String purchaser = trimToNull(hdr.getString("PURCHASERID"));
-        Long accountId = purchaser == null ? null : accountMap.get(String.valueOf(Long.parseLong(purchaser)));
-        q.setPurchaserId__c(accountId);
+        String purchaser = text(header, "PURCHASERID");
+        Long accountId = purchaser == null ? null : refs.accounts.get(String.valueOf(Long.parseLong(purchaser)));
+        quote.setPurchaserId__c(accountId);
         if (purchaser != null && accountId == null) {
             logger.warn(TAG + " 未找到账户 account: kunnr__c=" + purchaser);
         }
-        Long saleOrgId = doc.bukrs == null ? null : saleOrgMap.get(doc.bukrs);
-        q.setSalesOrganization__c(saleOrgId);
+        Long saleOrgId = doc.bukrs == null ? null : refs.salesOrgs.get(doc.bukrs);
+        quote.setSalesOrganization__c(saleOrgId);
         if (doc.bukrs != null && saleOrgId == null) {
             logger.warn(TAG + " 未找到销售组织 saleorg__c: companyCode__c=" + doc.bukrs);
         }
 
-        String purchaseOrder = trimToNull(hdr.getString("PURCHASEORDER"));
-        String pmsFlag = trimToNull(hdr.getString("BSTZD"));
+        String purchaseOrder = text(header, "PURCHASEORDER");
+        String pmsFlag = text(header, "BSTZD");
         boolean specialPrice = "ESPA".equals(pmsFlag);
         doc.pmsFlag = pmsFlag;
         doc.pmsId = specialPrice ? purchaseOrder : null;
-        q.setPmsFlag__c(pmsFlag);
-        q.setPmsId__c(doc.pmsId);
-        q.setPurchaseOrder__c(specialPrice ? null : purchaseOrder);
+        quote.setPmsFlag__c(pmsFlag);
+        quote.setPmsId__c(doc.pmsId);
+        quote.setPurchaseOrder__c(specialPrice ? null : purchaseOrder);
 
         // 比较旧状态用于通知。写入值来自本次 SAP ORDERSTATUS。
-        PendingQuote pq = new PendingQuote();
-        pq.q = q;
-        pq.doc = doc;
-        String orderStatus = trimToNull(hdr.getString("ORDERSTATUS"));
-        Integer newStatus = orderStatus == null || statusOpts == null ? null : statusOpts.get(orderStatus);
-        q.setQuoteStatus__c(newStatus);
+        PendingQuote pending = new PendingQuote();
+        pending.quote = quote;
+        pending.doc = doc;
+        String orderStatus = text(header, "ORDERSTATUS");
+        Integer newStatus = orderStatus == null || refs.statusValues == null ? null : refs.statusValues.get(orderStatus);
+        quote.setQuoteStatus__c(newStatus);
         if (orderStatus != null && newStatus == null) {
             logger.warn(TAG + " 未识别报价单状态 ORDERSTATUS=" + orderStatus);
         }
-        pq.oldStatus = extractStatusValue(existing == null ? null : existing.get("quoteStatus__c"), statusOpts, statusLabels);
-        pq.newStatus = newStatus;
-        if (statusLabels != null) {
-            pq.newStatusLabel = pq.newStatus == null ? null : statusLabels.get(pq.newStatus);
-            pq.oldStatusLabel = pq.oldStatus == null ? null : statusLabels.get(pq.oldStatus);
+        pending.oldStatus = extractStatusValue(existing == null ? null : existing.get("quoteStatus__c"), refs.statusValues, refs.statusLabels);
+        pending.newStatus = newStatus;
+        if (refs.statusLabels != null) {
+            pending.newStatusLabel = pending.newStatus == null ? null : refs.statusLabels.get(pending.newStatus);
+            pending.oldStatusLabel = pending.oldStatus == null ? null : refs.statusLabels.get(pending.oldStatus);
         }
 
-        q.setTotalPrice__c(parseDouble(hdr.getString("TOTALPRICE")));
-        q.setTotalAmount__c(parseDouble(hdr.getString("TOTALAMOUNTWITHSURCHARGE")));
-        q.setShipToAddress__c(buildAddress(hdr));
-        Long statusDate = parseDate(hdr.getString("QOTDATE"));
-        q.setStatusDate__c(statusDate);
-        q.setTransferOrderDate__c(statusDate);
-        String projectName = trimToNull(asString(hdr, "PROJECTNAME"));
-        q.setProjectName__c(projectName != null ? projectName : trimToNull(asString(hdr, "CASENAME")));
-        q.setSyncDescription__c(doc.returnMsg);
+        quote.setTotalPrice__c(decimal(header, "TOTALPRICE", TAG));
+        quote.setTotalAmount__c(decimal(header, "TOTALAMOUNTWITHSURCHARGE", TAG));
+        quote.setShipToAddress__c(buildAddress(header));
+        Long statusDate = parseDate(header.getString("QOTDATE"));
+        if (statusDate != null) {
+            quote.setStatusDate__c(statusDate);
+            quote.setTransferOrderDate__c(statusDate);
+        }
+        quote.setProjectName__c(projectName(header));
+        quote.setSyncDescription__c(doc.returnMsg);
 
         // 通知接收方：账户取本次落库的 purchaserId__c（没有则取库里旧值），负责人取库里已有负责人
-        pq.notifyAccountId = q.getPurchaserId__c() != null ? q.getPurchaserId__c()
+        pending.notifyAccountId = quote.getPurchaserId__c() != null ? quote.getPurchaserId__c()
                 : (existing == null ? null : existing.getLong("purchaserId__c"));
-        pq.notifyOwnerId = (existing == null ? null : existing.getLong("ownerId"));
-        return pq;
+        pending.notifyOwnerId = (existing == null ? null : existing.getLong("ownerId"));
+        return pending;
     }
 
     PendingDetail buildDetail(Doc doc, JSONObject item, Map<String, ExistingDetail> existingByPos,
-                              Map<String, Long> productMap, Map<Long, String> priceRestrictions) {
-        // 行号(kunnr) → 按 posicion__c 定位已有明细：
+                              References refs) {
         // SAP 侧行号常为 5 位补零形式（00010），CRM 侧可能存在未补零形式（10），
         // 匹配时统一去前导零，避免同一行被判成新行重复创建。
-        String pos = trimToNull(item.getString("POSICION"));
+        String pos = text(item, "POSICION");
         String posKey = normalizePos(pos);
         ExistingDetail existing = posKey != null ? existingByPos.get(posKey) : null;
         Long existingId = existing != null ? existing.id : null;
         boolean isUpdate = existingId != null;
 
-        PendingDetail pd = new PendingDetail();
-        pd.doc = doc;
-        pd.quoteId = doc.quoteId;
-        pd.posKey = posKey;
+        PendingDetail pending = new PendingDetail();
+        pending.quoteId = doc.quoteId;
+        pending.posKey = posKey;
 
-        QuoteDetail__c d = new QuoteDetail__c();
-        pd.d = d;
+        QuoteDetail__c detail = new QuoteDetail__c();
+        pending.detail = detail;
         if (isUpdate) {
-            d.setId(existingId);
+            detail.setId(existingId);
         } else {
-            d.setEntityType(QUOTE_DETAIL_BUSI_TYPE);
-            d.setQuoteId__c(doc.quoteId);
+            detail.setEntityType(QUOTE_DETAIL_BUSI_TYPE);
+            detail.setQuoteId__c(doc.quoteId);
         }
-        d.setPosicion__c(pos);
+        detail.setPosicion__c(pos);
         // 产品：订货号(CATALOGNUMBER) → product.productCode__c 反查 id
-        String matNo = trimToNull(item.getString("CATALOGNUMBER"));
-        Long productId = matNo == null ? null : productMap.get(matNo);
-        d.setCatalogNumber__c(productId);
-        if (priceRestrictions != null) {
-            d.setAttribute("attr8__c", priceRestrictions.get(productId));
+        String matNo = text(item, "CATALOGNUMBER");
+        Long productId = matNo == null ? null : refs.products.get(matNo);
+        detail.setCatalogNumber__c(productId);
+        if (refs.pricesByOrg != null) {
+            Map<Long, String> prices = refs.pricesByOrg.getOrDefault(refs.salesOrgs.get(doc.bukrs), Collections.emptyMap());
+            detail.setAttribute("attr8__c", prices.get(productId));
         }
         if (matNo != null && productId == null) {
             logger.warn(TAG + " 未找到产品 product: productCode__c=" + matNo);
         }
 
-        d.setDisCountk03b__c(parseDouble(item.getString("QUARTYBONUSDIS")));
-        Double qty = parseDouble(item.getString("QUANTITY"));
-        d.setQuantity__c(qty == null ? null : qty.longValue());
+        detail.setDisCountk03b__c(decimal(item, "QUARTYBONUSDIS", TAG));
+        detail.setQuantity__c(quantity(item, "QUANTITY", TAG));
         // 列表价和折扣后单价对应历史 CRM 字段名。
-        d.setUnitnetPrice__c(parseDouble(item.getString("PROFILEPRICE")));
-        d.setProfilePrice__c(parseDouble(item.getString("UNITNETPRICE")));
-        d.setExtendedProfilePrice__c(parseDouble(item.getString("EXTENDEDPROFILEPRICE")));
-        d.setDisCountPercentage__c(parseDouble(item.getString("DISCOUNTPERCENTAGE")));
-        d.setDisCountk03c__c(parseDouble(item.getString("DISCOUNTK03A")));
+        detail.setUnitnetPrice__c(decimal(item, "PROFILEPRICE", TAG));
+        detail.setProfilePrice__c(decimal(item, "UNITNETPRICE", TAG));
+        detail.setExtendedProfilePrice__c(decimal(item, "EXTENDEDPROFILEPRICE", TAG));
+        detail.setDisCountPercentage__c(decimal(item, "DISCOUNTPERCENTAGE", TAG));
+        detail.setDisCountk03c__c(decimal(item, "DISCOUNTK03A", TAG));
 
-        String salesUnit = trimToNull(item.getString("SALES_UNIT"));
+        String salesUnit = text(item, "SALES_UNIT");
         Integer unitCode = mapSalesUnit(salesUnit);
-        d.setSalesUnit__c(unitCode);
+        detail.setSalesUnit__c(unitCode);
         if (salesUnit != null && unitCode == null) {
             logger.warn(TAG + " 未识别销售单位 SALES_UNIT=" + salesUnit);
         }
-        // 期望交货日期：REQUIREDELIVERYDATE → requestedDeliveryDate__c（原误用 COMMITTEDDATE/EDATU）
-        // 变更检测：仅当该行已存在且库里原日期非空、且与本次 SAP 日期不同时，
-        // 把库里原日期备份到 requestedDeliveryDateOld__c 并通知；未变更则不动该字段。
-        Long rdd = parseDate(item.getString("REQUIREDELIVERYDATE"));
-        pd.rdd = rdd;
-        d.setRequestedDeliveryDate__c(rdd);
-        if (rdd != null) {
+        // 报价行日期非空且发生变化时保留旧日期。
+        Long requestedDate = parseDate(item.getString("REQUIREDELIVERYDATE"));
+        if (requestedDate != null) {
+            detail.setRequestedDeliveryDate__c(requestedDate);
             Long oldDate = existing != null ? existing.requestedDeliveryDate : null;
-            if (oldDate != null && !oldDate.equals(rdd)) {
-                d.setRequestedDeliveryDateOld__c(oldDate);
-                pd.dateChanged = true;
+            if (oldDate != null && !oldDate.equals(requestedDate)) {
+                detail.setRequestedDeliveryDateOld__c(oldDate);
                 logger.info(TAG + " 明细行期望发货日期变更: quoteNumber=" + doc.orderNumber + ", 行号=" + pos
-                        + ", " + formatDate(oldDate) + " → " + formatDate(rdd));
+                        + ", " + formatDate(oldDate) + " → " + formatDate(requestedDate));
             }
         }
-        d.setPromiseDate__c(parseDate(item.getString("PROMISEDATE")));
-        d.setLeadTime__c(parseDouble(item.getString("LEADTIME")));
-        d.setShipToAddress__c(buildAddress(item));
-        //库存属性
-        String flag = asString(item, "COMMERCIAL_FLAG");
-        d.setInventoryAttribute__c(flag);
-        return pd;
+        detail.setPromiseDate__c(parseDate(item.getString("PROMISEDATE")));
+        detail.setLeadTime__c(decimal(item, "LEADTIME", TAG));
+        detail.setShipToAddress__c(buildAddress(item));
+        detail.setInventoryAttribute__c(item.getString("COMMERCIAL_FLAG"));
+        return pending;
     }
 }

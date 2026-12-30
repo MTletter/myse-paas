@@ -6,8 +6,10 @@ import com.alibaba.fastjson.JSONObject;
 import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
 import other.xsy.myse.utils.InternalXoql;
-import other.xsy.myse.utils.XoqlRecords;
+import other.xsy.myse.utils.JsonValues;
+import other.xsy.myse.utils.SapReferenceQuery;
 import other.xsy.myse.utils.StringUtil;
+import other.xsy.myse.utils.XoqlRecords;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -38,7 +40,7 @@ public abstract class OrderApiBase {
     /** 子类返回自己的日志 TAG（MYSE-05 / MYSE-06） */
     protected abstract String tag();
 
-    // ===================== SAP 报文构建 =====================
+    // SAP 报文构建
 
     /**
      * 将 order__c 主记录 + 明细封装为 SAP 订单报文
@@ -160,7 +162,7 @@ public abstract class OrderApiBase {
         return root;
     }
 
-    // ===================== 数据加载（内部 XOQL，系统鉴权）=====================
+    // 数据加载（内部 XOQL，系统鉴权）
 
     /** 反查客户代码：account.id → kunnr__c */
     protected String queryKunnr(Long accountId) {
@@ -188,15 +190,8 @@ public abstract class OrderApiBase {
         if (productIds.isEmpty()) {
             return map;
         }
-        StringBuilder inSb = new StringBuilder();
-        for (Long pid : productIds) {
-            if (inSb.length() > 0) {
-                inSb.append(",");
-            }
-            inSb.append(pid);
-        }
         JSONArray recs = queryInternal(
-                "SELECT id, productCode__c FROM product WHERE id IN (" + inSb.toString() + ")");
+                "SELECT id, productCode__c FROM product WHERE id IN (" + SapReferenceQuery.joinIds(productIds) + ")");
         if (recs != null) {
             for (int i = 0; i < recs.size(); i++) {
                 JSONObject p = recs.getJSONObject(i);
@@ -224,24 +219,10 @@ public abstract class OrderApiBase {
         return XoqlRecords.arrays(resp);
     }
 
-    // ===================== 工具方法 =====================
+    // 工具方法
 
     protected static Long asLong(JSONObject o, String key) {
-        if (o == null) {
-            return null;
-        }
-        Object v = o.get(key);
-        if (v == null) {
-            return null;
-        }
-        if (v instanceof Number) {
-            return ((Number) v).longValue();
-        }
-        try {
-            return Long.parseLong(v.toString().trim());
-        } catch (Exception e) {
-            return null;
-        }
+        return o == null ? null : JsonValues.scalarLong(o.get(key));
     }
 
     protected static JSONObject emptyItemArray() {

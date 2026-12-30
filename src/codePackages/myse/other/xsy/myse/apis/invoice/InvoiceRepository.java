@@ -2,27 +2,25 @@ package other.xsy.myse.apis.invoice;
 
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import other.xsy.myse.utils.SapReferenceQuery;
 import other.xsy.myse.utils.SapPagedQuery;
-import static other.xsy.myse.utils.JsonValues.getSingleObject;
-import static other.xsy.myse.utils.JsonValues.getItems;
+import other.xsy.myse.utils.SapReferenceQuery;
 
-import static other.xsy.myse.utils.JsonValues.trimToNull;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
 import static other.xsy.myse.utils.JsonValues.asLong;
-import static other.xsy.myse.utils.JsonValues.escape;
 import static other.xsy.myse.utils.JsonValues.asString;
+import static other.xsy.myse.utils.JsonValues.escape;
+import static other.xsy.myse.utils.JsonValues.getItems;
+import static other.xsy.myse.utils.JsonValues.getSingleObject;
+import static other.xsy.myse.utils.JsonValues.trimToNull;
 
-import java.util.*;
-
-import other.xsy.myse.apis.*;
-
-/** 查询和关联预取；保持原接口处理顺序与异常规则。 */
 final class InvoiceRepository extends InvoiceSupport {
-    private final InvoiceService context;
-
-    InvoiceRepository(InvoiceService context) {
-        this.context = context;
-    }
 
     RefCache prefetch(List<JSONObject> containers) {
         RefCache cache = new RefCache();
@@ -33,7 +31,7 @@ final class InvoiceRepository extends InvoiceSupport {
         Set<String> matNos = new LinkedHashSet<>();
         Set<String> orderNos = new LinkedHashSet<>();
 
-        // ===== 1. 扫描整批报文，收集所有待反查的 key =====
+        // 1. 扫描整批报文，收集所有待反查的 key
         for (JSONObject container : containers) {
             String invNumber = trimToNull(asString(container, "E_DOCNUMBER"));
             if (invNumber != null) {
@@ -78,7 +76,7 @@ final class InvoiceRepository extends InvoiceSupport {
             }
         }
 
-        // ===== 2. 各类对象批量反查（每类独立降级：某类失败只影响该类）=====
+        // 2. 各类对象批量反查（每类独立降级：某类失败只影响该类）
         // 2.1 发票号 → id
         try {
             cache.invoiceByName = batchResolveByField("proformaInvoice__c", "name", invNumbers);

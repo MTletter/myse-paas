@@ -3,7 +3,6 @@ package other.xsy.myse.apis.customer;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.api.annotations.*;
 import com.rkhd.platform.sdk.data.model.AccountSalesOrg__c;
 import com.rkhd.platform.sdk.http.RkhdHttpClient;
 import com.rkhd.platform.sdk.http.RkhdHttpData;
@@ -15,18 +14,16 @@ import com.rkhd.platform.sdk.service.CustomConfigService;
 import com.rkhd.platform.sdk.service.XoqlService;
 import other.xsy.myse.utils.XoqlRecords;
 
-import static other.xsy.myse.utils.JsonValues.trimToNull;
-
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-import other.xsy.myse.apis.*;
+import static other.xsy.myse.utils.JsonValues.trimToNull;
 
 /** 本领域配置、处理状态和共用取值方法。 */
-abstract class CustomerMasterSupport  {
+abstract class CustomerMasterSupport {
 
     protected static final Logger logger = LoggerFactory.getLogger();
     protected static final Map<String, Long> SALES_ORG_BY_NAME = new ConcurrentHashMap<>();
@@ -42,12 +39,13 @@ abstract class CustomerMasterSupport  {
             Map<String, String> cfg = CustomConfigService.instance().getConfigSet("entityType");
             String v = (cfg == null) ? null : cfg.get("ParentDepartId");
             if (v != null && !v.trim().isEmpty()) {
-                ParentDepartId=Long.parseLong(v);
+                ParentDepartId = Long.parseLong(v);
             }
         } catch (Exception e) {
             logger.warn(" 读取自定义配置 entityType.MessageCenter 失败，使用内置默认值", e);
         }
     }
+
     protected List<Long> flatten(Map<Long, List<Long>> map) {
         List<Long> all = new ArrayList<>();
         if (map != null) {
@@ -57,6 +55,7 @@ abstract class CustomerMasterSupport  {
         }
         return all;
     }
+
     protected List<AccountSalesOrg__c> orgStubs(List<Long> ids) {
         List<AccountSalesOrg__c> stubs = new ArrayList<>();
         for (Long id : ids) {
@@ -66,6 +65,7 @@ abstract class CustomerMasterSupport  {
         }
         return stubs;
     }
+
     protected void setAttr(XObject obj, String field, String value) {
         if (value == null) {
             return;
@@ -76,6 +76,7 @@ abstract class CustomerMasterSupport  {
         }
         obj.setAttribute(field, value);
     }
+
     protected String firstNonEmpty(String... values) {
         for (String v : values) {
             if (v != null && !v.trim().isEmpty()) {
@@ -84,6 +85,7 @@ abstract class CustomerMasterSupport  {
         }
         return null;
     }
+
     protected String nestedBankValue(JSONObject cust, String key) {
         Object bankObj = cust.get("Bank");
         if (bankObj == null) {
@@ -107,6 +109,7 @@ abstract class CustomerMasterSupport  {
         String v = bank.getString(key);
         return v == null || v.trim().isEmpty() ? null : v.trim();
     }
+
     protected String getStr(JSONObject obj, String... candidates) {
         if (obj == null) {
             return null;
@@ -122,12 +125,13 @@ abstract class CustomerMasterSupport  {
         }
         return null;
     }
+
     protected void ensureSaleOrgCache() {
         long now = System.currentTimeMillis();
         if (SALES_ORG_LOADED_AT > 0L && (now - SALES_ORG_LOADED_AT) < SALES_ORG_CACHE_TTL) {
             return;
         }
-        synchronized (Myse13CustomerMasterApi.class) {
+        synchronized (CustomerMasterSupport.class) {
             now = System.currentTimeMillis();
             if (SALES_ORG_LOADED_AT > 0L && (now - SALES_ORG_LOADED_AT) < SALES_ORG_CACHE_TTL) {
                 return;
@@ -153,6 +157,7 @@ abstract class CustomerMasterSupport  {
             }
         }
     }
+
     protected boolean loadSaleOrgByInternalXoql(String xoql, Map<String, Long> byName, Map<String, Long> byCode) {
         try {
             RkhdHttpData httpData = RkhdHttpData.newBuilder()
@@ -176,6 +181,7 @@ abstract class CustomerMasterSupport  {
             return false;
         }
     }
+
     protected boolean loadSaleOrgByXoqlService(String xoql, Map<String, Long> byName, Map<String, Long> byCode) {
         try {
             QueryResult<JSONObject> qr = XoqlService.instance().query(xoql);
@@ -195,6 +201,7 @@ abstract class CustomerMasterSupport  {
             return false;
         }
     }
+
     protected void collectSaleOrgRecords(JSONArray records, Map<String, Long> byName, Map<String, Long> byCode) {
         for (int i = 0; i < records.size(); i++) {
             JSONObject j = records.getJSONObject(i);
@@ -223,6 +230,7 @@ abstract class CustomerMasterSupport  {
             }
         }
     }
+
     protected Long resolveSaleOrg(String code) {
         if (code == null || code.trim().isEmpty()) {
             return null;
@@ -239,6 +247,7 @@ abstract class CustomerMasterSupport  {
         }
         return id;
     }
+
     protected Long resolveBusinessType(String entityApiName) {
         if (BUSI_TYPE_CACHE.containsKey(entityApiName)) {
             return BUSI_TYPE_CACHE.get(entityApiName);
@@ -276,9 +285,11 @@ abstract class CustomerMasterSupport  {
         BUSI_TYPE_CACHE.put(entityApiName, id);
         return id;
     }
+
     protected JSONArray extractRecords(JSONObject resp) {
         return XoqlRecords.masterData(resp);
     }
+
     protected Integer parseInteger(String v) {
         if (v == null) {
             return null;
@@ -293,6 +304,7 @@ abstract class CustomerMasterSupport  {
             return null;
         }
     }
+
     protected String escape(String v) {
         if (v == null) {
             return "";

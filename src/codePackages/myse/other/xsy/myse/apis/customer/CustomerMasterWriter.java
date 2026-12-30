@@ -1,6 +1,5 @@
 package other.xsy.myse.apis.customer;
 
-import com.rkhd.platform.sdk.api.annotations.*;
 import com.rkhd.platform.sdk.data.model.ShipToParty__c;
 import com.rkhd.platform.sdk.model.BatchOperateResult;
 import com.rkhd.platform.sdk.model.OperateResult;
@@ -10,15 +9,7 @@ import com.rkhd.platform.sdk.service.XObjectService;
 import java.util.ArrayList;
 import java.util.List;
 
-import other.xsy.myse.apis.*;
-
-/** 批量写入和回写；保持原接口处理顺序与异常规则。 */
 final class CustomerMasterWriter extends CustomerMasterSupport {
-    private final CustomerMasterService context;
-
-    CustomerMasterWriter(CustomerMasterService context) {
-        this.context = context;
-    }
 
     <T extends XObject> int batchInsert(List<T> list, String label) {
         if (list == null || list.isEmpty()) {
@@ -28,7 +19,7 @@ final class CustomerMasterWriter extends CustomerMasterSupport {
         for (int i = 0; i < list.size(); i += BATCH_SIZE) {
             List<T> part = new ArrayList<>(list.subList(i, Math.min(i + BATCH_SIZE, list.size())));
             try {
-                BatchOperateResult br = XObjectService.instance().insert(part, true,true);
+                BatchOperateResult br = XObjectService.instance().insert(part, true, true);
                 List<OperateResult> ops = br == null ? null : br.getOperateResults();
                 if (ops != null) {
                     for (OperateResult op : ops) {
@@ -54,7 +45,7 @@ final class CustomerMasterWriter extends CustomerMasterSupport {
         for (int i = 0; i < stubs.size(); i += BATCH_SIZE) {
             List<T> part = new ArrayList<>(stubs.subList(i, Math.min(i + BATCH_SIZE, stubs.size())));
             try {
-                BatchOperateResult br = XObjectService.instance().delete(part,true);
+                BatchOperateResult br = XObjectService.instance().delete(part, true);
                 List<OperateResult> ops = br == null ? null : br.getOperateResults();
                 if (ops != null) {
                     for (OperateResult op : ops) {

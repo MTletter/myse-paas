@@ -3,11 +3,10 @@ package other.xsy.myse.apis.material;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.model.QueryResult;
-import com.rkhd.platform.sdk.service.XoqlService;
 import com.rkhd.platform.sdk.http.RkhdHttpClient;
 import com.rkhd.platform.sdk.http.RkhdHttpData;
-import static other.xsy.myse.utils.JsonValues.asLongValue;
+import com.rkhd.platform.sdk.model.QueryResult;
+import com.rkhd.platform.sdk.service.XoqlService;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -15,15 +14,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import other.xsy.myse.apis.*;
+import static other.xsy.myse.utils.JsonValues.asLongValue;
 
-/** 查询和关联预取；保持原接口处理顺序与异常规则。 */
 final class MaterialRepository extends MaterialSupport {
-    private final MaterialService context;
-
-    MaterialRepository(MaterialService context) {
-        this.context = context;
-    }
 
     Map<String, Long> queryExistingProductOrgs(Long productId) {
         Map<String, Long> map = new HashMap<String, Long>();

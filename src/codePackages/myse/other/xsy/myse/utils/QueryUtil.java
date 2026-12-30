@@ -12,78 +12,66 @@ import com.rkhd.platform.sdk.log.LoggerFactory;
 import java.util.HashMap;
 import java.util.Map;
 
-/**
- * 单选项（picklist / multipicklist）描述查询。
- *
- * <p>只保留实际在用的两个方法：平台 v2.0 描述接口
- * {@code GET /rest/data/v2.0/xobjects/{apiKey}/description} 的两种映射方向。
- * 2026-11-16 精简前还有 20 多个从老项目带过来的查询方法，全部无调用，已删除
- * （需要时可从 {@code backups/myse_src_20261116_092737} 取回）。</p>
- */
+/** 选项集描述。一次读取同时构造 apiKey → 值和取值 → 标签，作用域仅限本次请求。 */
 public class QueryUtil {
-
     private static final Logger logger = LoggerFactory.getLogger();
 
-    /** 拉取对象描述里的字段 items（selectitem / checkitem）→ {字段 apiKey: {选项 apiKey: value}} */
-    public static Map<String, Map<String, Integer>> getPicklistDescriptionApiKeyToValue(String apiKey) throws ScriptBusinessException {
-        try {
-            JSONArray fields = queryFields(apiKey);
-            Map<String, Map<String, Integer>> map = new HashMap<>();
-            for (Object obj : fields) {
-                JSONObject field = (JSONObject) obj;
-                String type = field.getString("type");
-                if ("picklist".equals(type)) {
-                    Map<String, Integer> keyMap = new HashMap<>();
-                    for (Object it : field.getJSONArray("selectitem")) {
-                        JSONObject option = (JSONObject) it;
-                        keyMap.put(option.getString("apiKey"), option.getInteger("value"));
-                    }
-                    map.put(field.getString("apiKey"), keyMap);
-                } else if ("multipicklist".equals(type)) {
-                    Map<String, Integer> keyMap = new HashMap<>();
-                    for (Object it : field.getJSONArray("checkitem")) {
-                        JSONObject option = (JSONObject) it;
-                        keyMap.put(option.getString("apiKey"), option.getInteger("value"));
-                    }
-                    map.put(field.getString("apiKey"), keyMap);
-                }
+    public static final class Picklists {
+        private final Map<String, Map<String, Integer>> values = new HashMap<>();
+        private final Map<String, Map<Integer, String>> labels = new HashMap<>();
+
+        private Picklists() {
+        }
+
+        public Map<String, Integer> values(String field) {
+            return values.get(field);
+        }
+
+        public Map<Integer, String> labels(String field) {
+            return labels.get(field);
+        }
+
+        private void add(JSONObject field) {
+            String type = field.getString("type");
+            if (!"picklist".equals(type) && !"multipicklist".equals(type)) {
+                return;
             }
-            return map;
+            JSONArray options = field.getJSONArray("picklist".equals(type) ? "selectitem" : "checkitem");
+            Map<String, Integer> byKey = new HashMap<>();
+            Map<Integer, String> byValue = new HashMap<>();
+            for (Object value : options) {
+                JSONObject option = (JSONObject) value;
+                Integer code = option.getInteger("value");
+                byKey.put(option.getString("apiKey"), code);
+                byValue.put(code, option.getString("label"));
+            }
+            String name = field.getString("apiKey");
+            values.put(name, byKey);
+            labels.put(name, byValue);
+        }
+    }
+
+    public static Picklists picklists(String apiKey) throws ScriptBusinessException {
+        try {
+            Picklists result = new Picklists();
+            for (Object field : queryFields(apiKey)) {
+                result.add((JSONObject) field);
+            }
+            return result;
         } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+            logger.error("读取选项集失败 apiKey=" + apiKey, e);
             throw new ScriptBusinessException(e);
         }
     }
 
-    /** 拉取对象描述里的字段 items → {字段 apiKey: {选项 value: label}} */
-    public static Map<String, Map<Integer, String>> getPicklistDescriptionValueToLabel(String apiKey) throws ScriptBusinessException {
-        try {
-            JSONArray fields = queryFields(apiKey);
-            Map<String, Map<Integer, String>> map = new HashMap<>();
-            for (Object obj : fields) {
-                JSONObject field = (JSONObject) obj;
-                String type = field.getString("type");
-                if ("picklist".equals(type)) {
-                    Map<Integer, String> keyMap = new HashMap<>();
-                    for (Object it : field.getJSONArray("selectitem")) {
-                        JSONObject option = (JSONObject) it;
-                        keyMap.put(option.getInteger("value"), option.getString("label"));
-                    }
-                    map.put(field.getString("apiKey"), keyMap);
-                } else if ("multipicklist".equals(type)) {
-                    Map<Integer, String> keyMap = new HashMap<>();
-                    for (Object it : field.getJSONArray("checkitem")) {
-                        JSONObject option = (JSONObject) it;
-                        keyMap.put(option.getInteger("value"), option.getString("label"));
-                    }
-                    map.put(field.getString("apiKey"), keyMap);
-                }
-            }
-            return map;
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
-            throw new ScriptBusinessException(e);
-        }
+    public static Map<String, Map<String, Integer>> getPicklistDescriptionApiKeyToValue(String apiKey)
+            throws ScriptBusinessException {
+        return picklists(apiKey).values;
+    }
+
+    public static Map<String, Map<Integer, String>> getPicklistDescriptionValueToLabel(String apiKey)
+            throws ScriptBusinessException {
+        return picklists(apiKey).labels;
     }
 
     /** 调用描述接口，取 data.fields；非 200 抛业务异常。 */

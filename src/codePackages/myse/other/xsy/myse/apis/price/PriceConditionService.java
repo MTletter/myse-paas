@@ -4,10 +4,8 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.rkhd.platform.sdk.data.model.ProductPrice__c;
+import other.xsy.myse.utils.ApiLog;
 import other.xsy.myse.utils.HttpUtil;
-import static other.xsy.myse.utils.JsonValues.normalizeToArray;
-
-import static other.xsy.myse.utils.JsonValues.trimToNull;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -16,13 +14,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import other.xsy.myse.apis.*;
+import static other.xsy.myse.utils.JsonValues.normalizeToArray;
+import static other.xsy.myse.utils.JsonValues.trimToNull;
 
-/** 请求处理阶段编排；保持原接口处理顺序与异常规则。 */
 public class PriceConditionService extends PriceConditionSupport {
-    final PriceConditionRepository repository = new PriceConditionRepository(this);
-    final PriceConditionMapper mapper = new PriceConditionMapper(this);
-    final PriceConditionWriter writer = new PriceConditionWriter(this);
+    private final PriceConditionRepository repository = new PriceConditionRepository();
+    private final PriceConditionMapper mapper = new PriceConditionMapper();
+    private final PriceConditionWriter writer = new PriceConditionWriter();
 
     public String execute(String body) {
         try {
@@ -42,13 +40,13 @@ public class PriceConditionService extends PriceConditionSupport {
 
             // 入参日志：单条打全量，批量只打条数（避免日志膨胀）
             if (conditionsNode instanceof JSONObject) {
-                logger.info(TAG + " 入参(单条): " + other.xsy.myse.utils.ApiLog.summary(requestBody));
+                logger.info(TAG + " 入参(单条): " + ApiLog.summary(requestBody));
                 logger.debug(TAG + " 入参(单条): " + requestBody.toJSONString());
             } else {
                 logger.info(TAG + " 入参(批量): 条数=" + conditionsArr.size());
             }
 
-            // ====== 预收集业务键 ======
+            // 预收集业务键
             // idocs 仅用于日志/写入 idoc__c 字段（不再是唯一键），预查询靠 materialNos
             Set<String> materialNos = new HashSet<>();
             for (int i = 0; i < conditionsArr.size(); i++) {
@@ -62,13 +60,13 @@ public class PriceConditionService extends PriceConditionSupport {
                 }
             }
 
-            // ====== 一次 IN 批量预查询（循环内零反查 SQL）======
+            // 一次 IN 批量预查询（循环内零反查 SQL）
             // 唯一键 = 订货号(catelogNumber__c) + 价格表名(condTable__c)，不再用 idoc__c
             Map<String, Long> productIdMap = repository.queryProductIds(materialNos);
             Set<Long> productIds = new LinkedHashSet<>(productIdMap.values());
             Map<String, ExistingPrice> existingPriceMap = repository.queryExistingPrices(productIds);
 
-            // ====== 逐条构建（不写库），失败只记 log ======
+            // 逐条构建（不写库），失败只记 log
             List<ProductPrice__c> toInsert = new ArrayList<>();
             List<ProductPrice__c> toUpdate = new ArrayList<>();
             Set<String> pendingNewKeys = new HashSet<>();
@@ -99,7 +97,7 @@ public class PriceConditionService extends PriceConditionSupport {
                 }
             }
 
-            // ====== 批量写入（先 insert 后 update，分批 200）======
+            // 批量写入（先 insert 后 update，分批 200）
             int insertFail = writer.batchWrite(toInsert, true);
             int updateFail = writer.batchWrite(toUpdate, false);
             failCount += insertFail + updateFail;

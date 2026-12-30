@@ -12,6 +12,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 
+import static other.xsy.myse.apis.push.SapDocumentValues.formatDate;
+import static other.xsy.myse.apis.push.SapDocumentValues.text;
+
 /** 新建订单的转单日期通知，每张订单汇总一条。 */
 final class OrderTransferDateNotifications extends OrderPushSupport {
 
@@ -58,10 +61,10 @@ final class OrderTransferDateNotifications extends OrderPushSupport {
             if (changes.isEmpty()) {
                 continue;
             }
-            Long ownerId = createdOrder.o.getOwnerId();
-            Long accountId = createdOrder.o.getPurchaseId__c();
+            Long ownerId = createdOrder.order.getOwnerId();
+            Long accountId = createdOrder.order.getPurchaseId__c();
             if (accountId == null) {
-                JSONObject sourceQuote = quotes.get(trimToNull(asString(doc.hdr, "VGBEL")));
+                JSONObject sourceQuote = quotes.get(text(doc.header, "VGBEL"));
                 accountId = JsonValues.readLookupId(sourceQuote, "purchaserId__c");
             }
             if (ownerId == null || accountId == null) {
@@ -73,7 +76,7 @@ final class OrderTransferDateNotifications extends OrderPushSupport {
             String title = "【转单】生成订单" + doc.orderNumber + "期望发货日期变动";
             String content = "因商务政策原因，您转单生成的订单" + doc.orderNumber + "有" + changes.size()
                     + "条订单行期望发货日期发生变动，变动详情如下：\n\n" + String.join("\n", changes);
-            notifications.add(newNotification(title, content, accountId, ownerId,
+            notifications.add(MESSAGES.create(title, content, accountId, ownerId,
                     doc.orderNumber, ORDER_OBJECT, MSG_TYPE_TRANSFER));
             logger.info(TAG + " 转单日期通知已生成 orderNumber=" + doc.orderNumber
                     + ", quoteId=" + doc.sourceQuoteId + ", 变更行数=" + changes.size());
@@ -83,9 +86,9 @@ final class OrderTransferDateNotifications extends OrderPushSupport {
     private void collectWrittenDates(List<PendingDetail> details, Map<Long, PendingOrder> createdFromQuotes,
                                      Map<Long, Map<Integer, Long>> dates) {
         for (PendingDetail detail : details) {
-            if (detail.written && detail.posKey != null && detail.rdd != null
+            if (detail.written && detail.posKey != null && detail.requestedDate != null
                     && createdFromQuotes.containsKey(detail.orderId)) {
-                dates.computeIfAbsent(detail.orderId, ignored -> new TreeMap<>()).put(detail.posKey, detail.rdd);
+                dates.computeIfAbsent(detail.orderId, ignored -> new TreeMap<>()).put(detail.posKey, detail.requestedDate);
             }
         }
     }

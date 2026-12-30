@@ -1,14 +1,16 @@
 package other.xsy.myse.apis;
 
-import com.rkhd.platform.sdk.api.annotations.*;
+import com.rkhd.platform.sdk.api.annotations.RequestMethod;
+import com.rkhd.platform.sdk.api.annotations.RestApi;
+import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
+import com.rkhd.platform.sdk.api.annotations.RestMapping;
 import other.xsy.myse.apis.material.MaterialService;
+import other.xsy.myse.utils.ApiLog;
 
-/** REST 入口，领域处理位于 material 子包。 */
 @RestApi(baseUrl = "/myse")
-public class Myse11MaterialMasterApi extends MaterialService {
+public class Myse11MaterialMasterApi {
     @RestMapping(value = "/master-data/material", method = RequestMethod.POST)
-    @Override
     public String execute(@RestBeanParam(name = "json") String body) {
-        return other.xsy.myse.utils.ApiLog.invoke("MYSE-11", body, () -> super.execute(body));
+        return ApiLog.invoke("MYSE-11", body, () -> new MaterialService().execute(body));
     }
 }

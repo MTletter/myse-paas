@@ -1,18 +1,22 @@
 package other.xsy.myse.apis.order;
 
-import other.xsy.myse.apis.*;
-
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
 import com.rkhd.platform.sdk.data.model.Account;
 import com.rkhd.platform.sdk.exception.ApiEntityServiceException;
 import com.rkhd.platform.sdk.service.XObjectService;
+import other.xsy.myse.apis.OrderModifyApiBase;
+import other.xsy.myse.utils.ApiLog;
 import other.xsy.myse.utils.HttpUtil;
 import other.xsy.myse.utils.PiConfig;
+import other.xsy.myse.utils.XoqlRecords;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 import static other.xsy.myse.utils.JsonValues.nullSafe;
 import static other.xsy.myse.utils.JsonValues.trimToNull;
@@ -81,28 +85,14 @@ public class Myse07OrderModifySimulateService extends OrderModifyApiBase {
     /** 日志标识 */
     private static final String TAG = "MYSE-07";
 
-    private static String PI_URL;
-    private static String API_TOKEN;
-
     @Override
     protected String tag() {
         return TAG;
     }
 
-    /** 延迟加载 PI 配置（不在 static 块里做 SDK 查询，避免类初始化阶段类加载失败）。 */
-    private void ensureConfigLoaded() {
-        if (PI_URL == null) {
-            PiConfig.Entry c = PiConfig.get("MYSE-07");
-            if (c != null) {
-                PI_URL = c.getUrl();
-                API_TOKEN = c.getToken();
-            }
-        }
-    }
+    // 接口入口
 
-    // ===================== 接口入口 =====================
-
-    public String execute(@RestBeanParam(name = "json") String body) {
+    public String execute(String body) {
         long start = System.currentTimeMillis();
         try {
             if (body == null || body.isEmpty()) {
@@ -112,12 +102,12 @@ public class Myse07OrderModifySimulateService extends OrderModifyApiBase {
             logger.info(TAG + " 入参: " + abbreviate(body));
 
             JSONObject req = JSON.parseObject(body);
-            ensureConfigLoaded();
+            PiConfig.Entry pi = PiConfig.get("MYSE-07");
 
             // 入参 main（前端草稿，只含改动字段；id 可能放 main 里，也可能放顶层）
             JSONObject main = req.getJSONObject("main");
 
-            // 1) 订单 id（必填）
+            // 订单 id（必填）
             Long orderId = toLong(req.get("id"));
             if (orderId == null && main != null) {
                 orderId = toLong(main.get("id"));
@@ -126,7 +116,7 @@ public class Myse07OrderModifySimulateService extends OrderModifyApiBase {
                 logger.warn(TAG + " 参数校验失败: 订单id(id)缺失或非法, 入参=" + abbreviate(body));
                 return HttpUtil.fail("PARAM_ERROR", "订单id(id)不能为空").toJSONString();
             }
-            if (PI_URL == null || PI_URL.trim().isEmpty()) {
+            if (pi == null || pi.getUrl().trim().isEmpty()) {
                 logger.error(TAG + " 配置缺失: systemConfig__c(MYSE-07) 未配置 PI 地址, orderId=" + orderId);
                 return HttpUtil.fail("CONFIG_ERROR", "未找到 MYSE-07 的 systemConfig 配置").toJSONString();
             }
@@ -134,14 +124,14 @@ public class Myse07OrderModifySimulateService extends OrderModifyApiBase {
                     + ", main字段数=" + (main == null ? 0 : main.size())
                     + ", lines行数=" + (req.getJSONArray("lines") == null ? 0 : req.getJSONArray("lines").size()));
 
-            // 2) 加载订单主记录（内部 XOQL，绕过 API 上下文对象级权限隔离，按字段名读取避免缺 getter 编译问题）
+            // 加载订单主记录（内部 XOQL，绕过 API 上下文对象级权限隔离，按字段名读取避免缺 getter 编译问题）
             JSONObject order = loadOrder(orderId);
             if (order == null) {
                 logger.warn(TAG + " 订单不存在, order__c id=" + orderId);
                 return HttpUtil.fail("ORDER_NOT_FOUND", "未找到订单 order__c id=" + orderId).toJSONString();
             }
 
-            // 2.1) 前端传了 main 时，以前端字段为准覆盖库值，未传字段保持库里现有的
+            // 前端传了 main 时，以前端字段为准覆盖库值，未传字段保持库里现有的
             if (main != null && !main.isEmpty()) {
                 normalizeLookup(main, "purchaseId__c");
                 order = mergeJson(order, main);
@@ -150,11 +140,11 @@ public class Myse07OrderModifySimulateService extends OrderModifyApiBase {
                         + ", 客户=" + toLong(order.get("purchaseId__c")));
             }
 
-            // 3) 加载订单明细
+            // 加载订单明细
             List<JSONObject> dbDetails = loadOrderDetails(orderId);
             JSONArray linesArr = req.getJSONArray("lines");
 
-            // 3.1) 场景 A：main 同时带了发货地址 id(shipTo__c) 和发货地址代码(kunnr)，且前端未传 lines
+            // 场景 A：main 同时带了发货地址 id(shipTo__c) 和发货地址代码(kunnr)，且前端未传 lines
             //      → 本次是「整单换发货地址」，明细不用前端传，直接下发库里全量行，
             //        且每行的 CUSTOMERID 统一取 main.kunnr（不再用各行自己的地址代码）
             String mainKunnr = main == null ? null : trimToNull(main.getString("kunnr"));
@@ -174,29 +164,29 @@ public class Myse07OrderModifySimulateService extends OrderModifyApiBase {
                 logger.info(TAG + " 场景[整单改发货地址]: main.shipTo__c=" + mainShipToId + ", main.kunnr=" + mainKunnr
                         + ", 前端未传 lines → 下发库里全量明细 " + details.size() + " 行，CUSTOMERID 统一取 main.kunnr");
             } else {
-                // 3.2) 场景 B：常规行级修改 —— 只下发前端传的行
+                // 场景 B：常规行级修改 —— 只下发前端传的行
                 //      命中库行 → 字段级覆盖（前端没带的字段保留库值）；未命中 → 视为新行；前端没传 → 一行都不发
                 details = mergeDetails(dbDetails, linesArr);
                 logger.info(TAG + " 场景[行级修改]: 待下发明细(" + details.size() + "/" + (linesArr == null ? 0 : linesArr.size())
                         + "，库=" + dbDetails.size() + "): " + describeDetails(details));
             }
 
-            // 3.3) CUSTOMERID 直接取行上的 kunnr（前端 lines 自带），不做库表反查
+            // CUSTOMERID 直接取行上的 kunnr（前端 lines 自带），不做库表反查
             warnIfKunnrMissing(details);
 
-            // 4) 账户启用状态校验（停用账户不允许做订单修改）
+            // 账户启用状态校验（停用账户不允许做订单修改）
             String accountCheck = checkAccountEnabled(order);
             if (accountCheck != null) {
                 return accountCheck;
             }
 
-            // 5) 封装 SAP 报文
+            // 封装 SAP 报文
             JSONObject payload = build(order, details);
-            logger.info(TAG + " SAP报文: " + abbreviate(other.xsy.myse.utils.ApiLog.summary(payload)));
+            logger.info(TAG + " SAP报文: " + abbreviate(ApiLog.summary(payload)));
             logger.debug(TAG + " SAP报文: " + abbreviate(payload.toJSONString()));
 
-            // 6) 出站调用 SAP PI
-            JSONObject piResponse = HttpUtil.post(PI_URL, payload, API_TOKEN);
+            // 出站调用 SAP PI
+            JSONObject piResponse = HttpUtil.post(pi, payload);
             if (piResponse == null) {
                 logger.error(TAG + " SAP PI 未返回响应, orderId=" + orderId + ", 下发行数=" + details.size());
                 return HttpUtil.fail("SAP_NO_RESPONSE", "SAP 未返回响应，请稍后重试").toJSONString();
@@ -214,7 +204,7 @@ public class Myse07OrderModifySimulateService extends OrderModifyApiBase {
         }
     }
 
-    // ===================== 账户校验 =====================
+    // 账户校验
 
     /**
      * 校验订单所属账户是否启用。
@@ -251,17 +241,14 @@ public class Myse07OrderModifySimulateService extends OrderModifyApiBase {
         return null;
     }
 
-    // ===================== 数据加载（内部 XOQL，系统鉴权）=====================
+    // 数据加载（内部 XOQL，系统鉴权）
 
     /** 查订单头：SAP 订单号 + 整单期望发货日期 + 客户（供账户启用校验）。 */
     private JSONObject loadOrder(Long orderId) {
         JSONArray recs = queryInternal(
                 "SELECT id, orderNumberAutoGenerate__c, requireDeliverydate__c, purchaseId__c"
                         + " FROM order__c WHERE id = " + orderId + " LIMIT 1");
-        if (recs != null && !recs.isEmpty()) {
-            return recs.getJSONObject(0);
-        }
-        return null;
+        return XoqlRecords.first(recs);
     }
 
     /** 查订单全部明细（作为 lines 合并时的库值兜底）。 */
@@ -270,17 +257,10 @@ public class Myse07OrderModifySimulateService extends OrderModifyApiBase {
                 "SELECT id, posicion__c, requestedDeliveryDate__c, quantity__c, "
                         + "catelogNumber__c, shipToAddress__c, customerId__c.kunnr__c kunnr"
                         + " FROM orderDetail__c WHERE order__c = " + orderId);
-        if (recs == null || recs.isEmpty()) {
-            return Collections.emptyList();
-        }
-        List<JSONObject> list = new ArrayList<>();
-        for (int i = 0; i < recs.size(); i++) {
-            list.add(recs.getJSONObject(i));
-        }
-        return list;
+        return XoqlRecords.asList(recs);
     }
 
-    // ===================== 前端草稿合并 =====================
+    // 前端草稿合并
 
     /**
      * 字段级合并：以库记录为底，前端传来的非空字段覆盖；前端未传/传 null 的字段保持库值。

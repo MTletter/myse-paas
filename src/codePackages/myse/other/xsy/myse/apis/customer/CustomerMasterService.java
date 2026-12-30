@@ -3,7 +3,6 @@ package other.xsy.myse.apis.customer;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.api.annotations.*;
 import com.rkhd.platform.sdk.data.model.Account;
 import com.rkhd.platform.sdk.data.model.AccountSalesOrg__c;
 import com.rkhd.platform.sdk.data.model.Department;
@@ -13,8 +12,6 @@ import com.rkhd.platform.sdk.model.OperateResult;
 import com.rkhd.platform.sdk.service.XObjectService;
 import other.xsy.myse.utils.HttpUtil;
 
-import static other.xsy.myse.utils.JsonValues.trimToNull;
-
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -22,13 +19,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import other.xsy.myse.apis.*;
+import static other.xsy.myse.utils.JsonValues.trimToNull;
 
-/** 请求处理阶段编排；保持原接口处理顺序与异常规则。 */
 public class CustomerMasterService extends CustomerMasterSupport {
-    final CustomerMasterRepository repository = new CustomerMasterRepository(this);
-    final CustomerMasterMapper mapper = new CustomerMasterMapper(this);
-    final CustomerMasterWriter writer = new CustomerMasterWriter(this);
+    private final CustomerMasterRepository repository = new CustomerMasterRepository();
+    private final CustomerMasterMapper mapper = new CustomerMasterMapper();
+    private final CustomerMasterWriter writer = new CustomerMasterWriter();
 
     public String execute(String body) {
         try {
@@ -47,7 +43,7 @@ public class CustomerMasterService extends CustomerMasterSupport {
             List<String> successes = new ArrayList<>();
             List<String> failures = new ArrayList<>();
 
-            // ===== Phase 1: 收集 KUNNR，剔除空值/重复，批量预查已有账户 =====
+            // 收集 KUNNR，剔除空值/重复，批量预查已有账户
             List<JSONObject> validCusts = new ArrayList<>();
             List<String> kunnrs = new ArrayList<>();
             Set<String> seen = new HashSet<>();
@@ -66,9 +62,9 @@ public class CustomerMasterService extends CustomerMasterSupport {
                 validCusts.add(cust);
                 kunnrs.add(kunnr);
 
-                if(cust.getJSONArray("Partny_function")!=null) {
+                if (cust.getJSONArray("Partny_function") != null) {
                     for (Object partnyFunction : cust.getJSONArray("Partny_function")) {
-                        JSONObject partny=(JSONObject) partnyFunction;
+                        JSONObject partny = (JSONObject) partnyFunction;
                         kunnrs.add(partny.getString("F_KUNNR"));
                     }
                 }
@@ -76,7 +72,7 @@ public class CustomerMasterService extends CustomerMasterSupport {
 
             Map<String, Long> accountIdByKunnr = repository.findAccountIdsByKunnrs(kunnrs);
 
-            // ===== Phase 2: 构建账户对象（新/旧两组），单条校验失败不影响其他 =====
+            // 构建账户对象（新/旧两组），单条校验失败不影响其他
             List<Account> toInsert = new ArrayList<>();
             List<Account> toUpdate = new ArrayList<>();
             List<String> insertKunnrs = new ArrayList<>();
@@ -98,13 +94,13 @@ public class CustomerMasterService extends CustomerMasterSupport {
                 }
             }
 
-            // ===== Phase 3: 批量写账户 =====
+            // 批量写账户
             // 新建：一批 insert(List)，逐条归集 dataId；首次推送成功 → 同步创建外部部门 department
             List<Department> deptsToInsert = new ArrayList<>();
             if (!toInsert.isEmpty()) {
                 BatchOperateResult br = null;
                 try {
-                    br = XObjectService.instance().insert(toInsert, true,true);
+                    br = XObjectService.instance().insert(toInsert, true, true);
                 } catch (Exception e) {
                     logger.error("MYSE-13 批量新建客户异常", e);
                 }
@@ -118,7 +114,7 @@ public class CustomerMasterService extends CustomerMasterSupport {
                         successes.add("KUNNR=" + insertKunnrs.get(i) + " -> accountId=" + op.getDataId());
                         // 首次推送（创建）成功 → 同步创建外部部门
                         deptsToInsert.add(mapper.buildFirstPushDepartment(
-                                toInsert.get(i), insertKunnrs.get(i), op.getDataId(),busiType));
+                                toInsert.get(i), insertKunnrs.get(i), op.getDataId(), busiType));
                     } else {
                         String errMsg = op == null ? "批量结果缺失" : op.getErrorMessage();
                         failures.add("KUNNR=" + insertKunnrs.get(i) + ": 保存客户失败: " + errMsg);
@@ -139,7 +135,7 @@ public class CustomerMasterService extends CustomerMasterSupport {
                     if (op == null || Boolean.TRUE.equals(op.getSuccess())) {
                         successes.add("KUNNR=" + updateKunnrs.get(i) + " -> accountId=" + accountIdByKunnr.get(updateKunnrs.get(i)));
                     } else {
-                        logger.info("更新客户失败:"+op.getErrorMessage());
+                        logger.info("更新客户失败:" + op.getErrorMessage());
                         failures.add("KUNNR=" + updateKunnrs.get(i) + ": 更新客户失败: " + op.getErrorMessage());
                         // 主记录更新失败则不再同步其子记录，保持数据一致
                         accountIdByKunnr.remove(updateKunnrs.get(i));
@@ -147,7 +143,7 @@ public class CustomerMasterService extends CustomerMasterSupport {
                 }
             }
 
-            // ===== Phase 4: 批量删除旧客户销售组织（accountSalesOrg__c 仍为整组替换） =====
+            // 批量删除旧客户销售组织（accountSalesOrg__c 仍为整组替换）
             // 注意：发货地址 shipToParty__c【不再整组删除】，改为按 (账户 + F_KUNNR) 匹配更新，见 Phase 5/6
             List<Long> allAccountIds = new ArrayList<>(new LinkedHashSet<>(accountIdByKunnr.values()));
             if (!allAccountIds.isEmpty()) {
@@ -159,7 +155,7 @@ public class CustomerMasterService extends CustomerMasterSupport {
                 }
             }
 
-            // ===== Phase 5: 预查已有发货地址（按 账户+F_KUNNR 建索引）+ 构建新增/更新记录 =====
+            // 预查已有发货地址（按 账户+F_KUNNR 建索引）+ 构建新增/更新记录
             // key = accountId + "#" + F_KUNNR（kunnr__c），value = 该键下已有记录 id（升序）
             Map<String, List<Long>> existingSpByKey = repository.queryExistingShipToParties(allAccountIds);
             Set<String> matchedSpKeys = new LinkedHashSet<>();
@@ -201,7 +197,7 @@ public class CustomerMasterService extends CustomerMasterSupport {
                 }
             }
 
-            // ===== Phase 6: 批量写子记录 =====
+            // 批量写子记录
             // 外部部门：仅首次推送新建客户时创建（Phase 3 已收集），失败不影响主流程
             int deptCount = writer.batchInsert(deptsToInsert, "外部部门");
             int orgCount = writer.batchInsert(orgsToInsert, "客户销售组织");

@@ -150,8 +150,11 @@ public final class JsonValues {
      * @return 解析失败返回 null（不抛异常，避免单条脏数据打断整批处理）
      */
     public static Double parseDouble(Object v) {
-        String s = asString(v);
-        s = trimToNull(s);
+        return parseDouble(v, "");
+    }
+
+    public static Double parseDouble(Object v, String logPrefix) {
+        String s = trimToNull(v);
         if (s == null) {
             return null;
         }
@@ -169,7 +172,7 @@ public final class JsonValues {
         try {
             return Double.parseDouble(clean);
         } catch (Exception e) {
-            logger.warn("数值解析失败: " + s);
+            logger.warn(logPrefix + "数值解析失败: " + s);
             return null;
         }
     }
@@ -207,6 +210,22 @@ public final class JsonValues {
         }
     }
 
+    /** 只接受数值或文本，不展开关联对象。 */
+    public static Long scalarLong(Object value) {
+        if (value instanceof Number) {
+            return ((Number) value).longValue();
+        }
+        String text = trimToNull(value);
+        if (text == null) {
+            return null;
+        }
+        try {
+            return Long.valueOf(text);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     /** 读取记录里某个字段的 id（lookup 字段可能是 {id:..} 对象，也可能是标量）。 */
     public static Long readLookupId(JSONObject row, String field) {
         if (row == null) {
@@ -216,20 +235,10 @@ public final class JsonValues {
         if (v instanceof JSONObject) {
             v = ((JSONObject) v).get("id");
         }
-        if (v instanceof Number) {
-            return ((Number) v).longValue();
-        }
-        if (v != null && !v.toString().trim().isEmpty()) {
-            try {
-                return Long.valueOf(v.toString().trim());
-            } catch (Exception ignore) {
-                return null;
-            }
-        }
-        return null;
+        return scalarLong(v);
     }
 
-    /** 取 T_XXX.item（单对象或数组统一处理，取第一个）。 */
+    /** 只取单对象形式的 T_XXX.item，数组由 getItems 处理。 */
     public static JSONObject getSingleObject(JSONObject root, String segment) {
         JSONObject wrapper = root == null ? null : root.getJSONObject(segment);
         if (wrapper == null) {

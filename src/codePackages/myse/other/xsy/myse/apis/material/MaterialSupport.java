@@ -2,23 +2,21 @@ package other.xsy.myse.apis.material;
 
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.exception.CustomConfigException;
 import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
-import com.rkhd.platform.sdk.service.CustomConfigService;
-import other.xsy.myse.utils.XoqlRecords;
-import static other.xsy.myse.utils.JsonValues.normalizeToArray;
+import other.xsy.myse.utils.EntityTypes;
 import other.xsy.myse.utils.QueryUtil;
+import other.xsy.myse.utils.XoqlRecords;
 
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
-import other.xsy.myse.apis.*;
+import static other.xsy.myse.utils.JsonValues.normalizeToArray;
 
 /** 本领域配置、处理状态和共用取值方法。 */
-abstract class MaterialSupport  {
+abstract class MaterialSupport {
 
     protected static final Logger logger = LoggerFactory.getLogger();
     protected static final String TAG = "MYSE-11";
@@ -30,21 +28,19 @@ abstract class MaterialSupport  {
     protected static volatile long disChannelMapAt = 0L;
     protected static final long PICK_MAP_TTL = 30L * 60L * 1000L;
     protected static final Long PRODUCT_PACK_BUSI_TYPE;
+
     static {
-        try {
-            CustomConfigService instance = CustomConfigService.instance();
-            Map<String, String> configSet = instance.getConfigSet("entityType");
-            PRODUCT_BUSI_TYPE=Long.parseLong(configSet.get("PRODUCT_BUSI_TYPE"));
-            PRODUCT_PARENT_ID=Long.parseLong(configSet.get("PRODUCT_PARENT_ID"));
-            PRODUCT_ORG_BUSI_TYPE=Long.parseLong(configSet.get("PRODUCT_ORG_BUSI_TYPE"));
-            PRODUCT_PACK_BUSI_TYPE=Long.parseLong(configSet.get("PRODUCT_PACK_BUSI_TYPE"));
-        } catch (CustomConfigException e) {
-            throw new RuntimeException(e);
-        }
+        EntityTypes types = new EntityTypes();
+        PRODUCT_BUSI_TYPE = types.required("PRODUCT_BUSI_TYPE");
+        PRODUCT_PARENT_ID = types.required("PRODUCT_PARENT_ID");
+        PRODUCT_ORG_BUSI_TYPE = types.required("PRODUCT_ORG_BUSI_TYPE");
+        PRODUCT_PACK_BUSI_TYPE = types.required("PRODUCT_PACK_BUSI_TYPE");
     }
+
     protected String productOrgKey(Long productId, Long salesOrgId, Integer channel) {
         return productId + "|" + (salesOrgId == null ? "" : salesOrgId) + "|" + (channel == null ? "" : channel);
     }
+
     protected Integer normalizeDisChannel(Object raw) {
         if (raw == null) {
             return null;
@@ -82,6 +78,7 @@ abstract class MaterialSupport  {
             return null;
         }
     }
+
     protected Map<String, Integer> disChannelLabelToValue() {
         long at = disChannelMapAt;
         if (at > 0L && (System.currentTimeMillis() - at) < PICK_MAP_TTL) {
@@ -107,9 +104,11 @@ abstract class MaterialSupport  {
         disChannelMapAt = System.currentTimeMillis();
         return DIS_CHANNEL_LABEL_TO_VALUE;
     }
+
     protected JSONArray extractRecords(JSONObject resp) {
         return XoqlRecords.masterData(resp);
     }
+
     protected Set<String> collectSalesOrgNames(JSONArray materials) {
         Set<String> names = new HashSet<>();
         for (int i = 0; i < materials.size(); i++) {
@@ -134,6 +133,7 @@ abstract class MaterialSupport  {
         }
         return names;
     }
+
     protected Set<String> collectMaterialNos(JSONArray materials) {
         Set<String> materialNos = new HashSet<>();
         for (int i = 0; i < materials.size(); i++) {
@@ -148,6 +148,7 @@ abstract class MaterialSupport  {
         }
         return materialNos;
     }
+
     protected Double parseDouble(String s) {
         if (s == null || s.trim().isEmpty()) {
             return null;
@@ -159,6 +160,7 @@ abstract class MaterialSupport  {
             return null;
         }
     }
+
     protected Long parseLong(String s) {
         if (s == null || s.trim().isEmpty()) {
             return null;
@@ -174,6 +176,7 @@ abstract class MaterialSupport  {
             }
         }
     }
+
     protected Integer parseInteger(String s) {
         if (s == null || s.trim().isEmpty()) {
             return null;

@@ -21,8 +21,8 @@ final class OrderSubscriptionNotifications extends OrderPushSupport {
     void append(List<PendingDetail> updates, List<MessageCenter__c> notifications) {
         Map<Long, PendingDetail> changed = new LinkedHashMap<>();
         for (PendingDetail pending : updates) {
-            if (pending.written && pending.doc.orderWritten && pending.d.getId() != null) {
-                changed.put(pending.d.getId(), pending);
+            if (pending.written && pending.doc.orderWritten && pending.detail.getId() != null) {
+                changed.put(pending.detail.getId(), pending);
             }
         }
         changed.values().removeIf(pending -> pending.doc.accountId == null
@@ -41,12 +41,12 @@ final class OrderSubscriptionNotifications extends OrderPushSupport {
             Doc doc = pending.doc;
             for (Long subscriberId : subscribers(rows, doc)) {
                 if (pending.subscribedStatusChange != null) {
-                    notifications.add(newNotification("【订阅通知】订单行状态发生变更",
+                    notifications.add(MESSAGES.create("【订阅通知】订单行状态发生变更",
                             pending.subscribedStatusChange, doc.accountId, subscriberId, doc.orderNumber,
                             "order__c", MSG_TYPE_SUBSCRIBE));
                 }
                 if (pending.subscribedPromiseDateChange != null) {
-                    notifications.add(newNotification("【订阅通知】预计交货日期发生变更",
+                    notifications.add(MESSAGES.create("【订阅通知】预计交货日期发生变更",
                             pending.subscribedPromiseDateChange, doc.accountId, subscriberId, doc.orderNumber,
                             "order__c", MSG_TYPE_SUBSCRIBE));
                 }

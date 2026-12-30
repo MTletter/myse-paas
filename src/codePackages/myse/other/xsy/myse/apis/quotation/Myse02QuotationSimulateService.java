@@ -1,11 +1,8 @@
 package other.xsy.myse.apis.quotation;
 
-import other.xsy.myse.apis.*;
-
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
 import com.rkhd.platform.sdk.data.model.Account;
 import com.rkhd.platform.sdk.data.model.Quote__c;
 import com.rkhd.platform.sdk.http.CommonData;
@@ -14,6 +11,8 @@ import com.rkhd.platform.sdk.model.QueryResult;
 import com.rkhd.platform.sdk.service.XObjectService;
 import com.rkhd.platform.sdk.service.XoqlService;
 import org.apache.commons.lang.StringUtils;
+import other.xsy.myse.apis.QuotationApiBase;
+import other.xsy.myse.utils.ApiLog;
 import other.xsy.myse.utils.HttpUtil;
 import other.xsy.myse.utils.PiConfig;
 
@@ -51,39 +50,21 @@ import static other.xsy.myse.utils.StringUtil.padKunnr;
  */
 public class Myse02QuotationSimulateService extends QuotationApiBase {
 
-    private static String PI_URL;
-
-    private static String API_TOKEN;
-
     @Override
     protected String tag() {
         return "MYSE-02";
     }
 
-    /**
-     * 延迟加载配置：不在 static 块里做 SDK 查询，避免类初始化阶段 SDK 上下文未就绪导致类加载失败。
-     * 任何异常均记录日志而不抛出，保证入口方法始终可用。
-     */
-    private void ensureConfigLoaded() {
-        if (PI_URL == null) {
-            PiConfig.Entry c = PiConfig.get("MYSE-02");
-            if (c != null) {
-                PI_URL = c.getUrl();
-                API_TOKEN = c.getToken();
-            }
-        }
-    }
-
-    public String execute(@RestBeanParam(name = "json") String body) {
+    public String execute(String body) {
         try {
             if (body == null || body.isEmpty()) {
                 return HttpUtil.fail("PARAM_EMPTY", "请求体不能为空").toJSONString();
             }
 
             JSONObject requestBody = JSON.parseObject(body);
-            logger.info("MYSE-02 请求: " + other.xsy.myse.utils.ApiLog.summary(requestBody));
+            logger.info("MYSE-02 请求: " + ApiLog.summary(requestBody));
             logger.debug("MYSE-02 请求: " + requestBody.toJSONString());
-            ensureConfigLoaded();
+            PiConfig.Entry pi = PiConfig.get("MYSE-02");
 
             Long quoteId = requestBody.getLong("id");
             // 兼容旧调用：仍传报价单 id 时按原逻辑查库取主记录 + 明细
@@ -101,12 +82,12 @@ public class Myse02QuotationSimulateService extends QuotationApiBase {
                 String oldShipToKunnr = queryShipToKunnr(quote.getShipTo__c());
                 JSONObject oldPayload = buildPayload("", "", "", oldDetails, queryProductNames(oldDetails), "CN",
                         oldKunnr, oldShipToKunnr, resolveVkorg(oldDetails));
-                logger.info("MYSE-02 SAP报文(旧id模式): " + other.xsy.myse.utils.ApiLog.summary(oldPayload));
+                logger.info("MYSE-02 SAP报文(旧id模式): " + ApiLog.summary(oldPayload));
                 logger.debug("MYSE-02 SAP报文(旧id模式): " + oldPayload.toJSONString());
-                return callPi(oldPayload);
+                return callPi(pi, oldPayload);
             }
 
-            // ====== 新模式：前端未保存的草稿数据（main + lines）直接构建报文 ======
+            // 新模式：前端未保存的草稿数据（main + lines）直接构建报文
             String operateType = trimToNull(requestBody.getString("operateType"));
             logger.info("MYSE-02 operateType=" + operateType);
             JSONObject main = requestBody.getJSONObject("main");
@@ -126,24 +107,24 @@ public class Myse02QuotationSimulateService extends QuotationApiBase {
             }
             logger.info("MYSE-02 明细数: " + lines.size());
 
-            // 1) 批量反查产品名称（catalogNumber__c(product id) → product.productName）
+            // 批量反查产品名称（catalogNumber__c(product id) → product.productName）
             Map<Long, String> productNameMap = queryProductNames(lines);
 
-            // 2) 查产品销售组织 → 销售组织编码，命中 WG01/IB01 才回传 VKORG（其余留空）
+            // 查产品销售组织 → 销售组织编码，命中 WG01/IB01 才回传 VKORG（其余留空）
             String vkorg = resolveVkorg(lines);
 
-            // 3) 查客户代码：main 里带 purchaserId__c（账户id，可能是 {id:..} 对象或标量）时才反查
+            // 查客户代码：main 里带 purchaserId__c（账户id，可能是 {id:..} 对象或标量）时才反查
             String kunnr = "";
             Long purchaserId = readId(main.get("purchaserId__c"));
             if (purchaserId != null) {
-                Account account=new Account();
+                Account account = new Account();
                 account.setId(purchaserId);
-                account=XObjectService.instance().get(account, true);
-                if(!account.getIsEnable__c()){
+                account = XObjectService.instance().get(account, true);
+                if (!account.getIsEnable__c()) {
                     logger.info("账户未启用，不允许下单");
-                    JSONObject RESP_QUOTATION=new JSONObject();
-                    RESP_QUOTATION.put("RETURNCODE","401");
-                    RESP_QUOTATION.put("RETURNMESSAGE","您的账户权限已被停用");
+                    JSONObject RESP_QUOTATION = new JSONObject();
+                    RESP_QUOTATION.put("RETURNCODE", "401");
+                    RESP_QUOTATION.put("RETURNMESSAGE", "您的账户权限已被停用");
                     return RESP_QUOTATION.toString();
                 }
                 kunnr = padKunnr(queryKunnr(purchaserId));
@@ -151,16 +132,16 @@ public class Myse02QuotationSimulateService extends QuotationApiBase {
                 logger.warn("MYSE-02 main 未提供 purchaserId__c，PURCHASERID/CUSTOMERID 留空");
             }
 
-            // 3.1) 送达方客户代码（CAB 头 CUSTOMERID）：
+            // 送达方客户代码（CAB 头 CUSTOMERID）：
             //      main.shipTo__c(发货地址 id) → shipToParty__c.kunnr__c；
             //      前端草稿若直接给了 shipTo__c.kunnr__c / kunnr 则优先取前端值
             String shipToKunnr = resolveMainShipToKunnr(main);
 
-            // 4) 构建 SAP 报文并调用 PI（模拟仅校验不落库；单号/创建日期/采购单号留空）
+            // 构建 SAP 报文并调用 PI（模拟仅校验不落库；单号/创建日期/采购单号留空）
             JSONObject sapPayload = buildPayload("", "", "", lines, productNameMap, "CN", kunnr, shipToKunnr, vkorg);
-            logger.info("MYSE-02 SAP报文: " + other.xsy.myse.utils.ApiLog.summary(sapPayload));
+            logger.info("MYSE-02 SAP报文: " + ApiLog.summary(sapPayload));
             logger.debug("MYSE-02 SAP报文: " + sapPayload.toJSONString());
-            return callPi(sapPayload);
+            return callPi(pi, sapPayload);
 
         } catch (Exception e) {
             logger.error("MYSE-02 执行异常", e);
@@ -169,8 +150,8 @@ public class Myse02QuotationSimulateService extends QuotationApiBase {
     }
 
     /** 调用 PI 并统一处理返回。 */
-    private String callPi(JSONObject sapPayload) {
-        JSONObject piResponse = HttpUtil.post(PI_URL, sapPayload, API_TOKEN);
+    private String callPi(PiConfig.Entry pi, JSONObject sapPayload) {
+        JSONObject piResponse = HttpUtil.post(pi, sapPayload);
         logger.info("piResponse:" + piResponse);
         if (piResponse != null && piResponse.containsKey("RESULT")
                 && Objects.equals(piResponse.getJSONObject("RESULT").getString("RETURNCODE"), "E")) {
@@ -214,7 +195,7 @@ public class Myse02QuotationSimulateService extends QuotationApiBase {
     protected String fetchSchneiderXml(String configId) {
         String url = "https://gw-api.schneider-electric.cn/sc/v2.5/configurations/persisted/" + configId + "/hive";
         try {
-            CommonData cd = new CommonData("GET",null , url);
+            CommonData cd = new CommonData("GET", null , url);
             cd.putHeader("Authorization", "Bearer 1HHlLSuMq7S_kUE3db4lejHMjT6hr4p0");
             cd.putHeader("Accept", "application/xml");
             CommonHttpClient client = new CommonHttpClient();

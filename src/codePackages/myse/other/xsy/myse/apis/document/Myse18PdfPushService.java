@@ -1,30 +1,29 @@
 package other.xsy.myse.apis.document;
 
-import other.xsy.myse.apis.*;
-
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
 import com.rkhd.platform.sdk.data.model.Delivery__c;
 import com.rkhd.platform.sdk.data.model.Order__c;
 import com.rkhd.platform.sdk.data.model.ProformaInvoice__c;
 import com.rkhd.platform.sdk.data.model.Quote__c;
-import com.rkhd.platform.sdk.exception.CustomConfigException;
 import com.rkhd.platform.sdk.http.RkhdBlob;
 import com.rkhd.platform.sdk.http.RkhdHttpClient;
 import com.rkhd.platform.sdk.http.RkhdHttpData;
 import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
+import com.rkhd.platform.sdk.model.OperateResult;
 import com.rkhd.platform.sdk.model.QueryResult;
 import com.rkhd.platform.sdk.model.XObject;
-import com.rkhd.platform.sdk.service.CustomConfigService;
 import com.rkhd.platform.sdk.service.XObjectService;
+import other.xsy.myse.utils.EntityTypes;
 import other.xsy.myse.utils.HttpUtil;
 import other.xsy.myse.utils.PdfDecoder;
 import other.xsy.myse.utils.SapPackingPdfText;
+import other.xsy.myse.utils.SapReferenceQuery;
 
 import java.io.IOException;
-import java.util.*;
+import java.util.Collections;
+import java.util.function.Supplier;
 
 /**
  * MYSE-18 推送 PDF 文档
@@ -63,21 +62,14 @@ public class Myse18PdfPushService {
     private static final Long DELIVERY_BUSI_TYPE;
 
     static {
-        try {
-            // 获取对象实例
-            CustomConfigService instance = CustomConfigService.instance();
-            // 获取配置集,返回此配置集中的所有配置项
-            Map<String, String> configSet = instance.getConfigSet("entityType");
-            ORDER_BUSI_TYPE = Long.parseLong(configSet.get("ORDER_BUSI_TYPE"));
-            QUOTE_BUSI_TYPE = Long.parseLong(configSet.get("QUOTE_BUSI_TYPE"));
-            PROFORMA_INVOICE_BUSI_TYPE = Long.parseLong(configSet.get("PROFORMA_INVOICE_BUSI_TYPE"));
-            DELIVERY_BUSI_TYPE = Long.parseLong(configSet.get("DELIVERY_BUSI_TYPE"));
-        } catch (CustomConfigException e) {
-            throw new RuntimeException(e);
-        }
+        EntityTypes types = new EntityTypes();
+        ORDER_BUSI_TYPE = types.required("ORDER_BUSI_TYPE");
+        QUOTE_BUSI_TYPE = types.required("QUOTE_BUSI_TYPE");
+        PROFORMA_INVOICE_BUSI_TYPE = types.required("PROFORMA_INVOICE_BUSI_TYPE");
+        DELIVERY_BUSI_TYPE = types.required("DELIVERY_BUSI_TYPE");
     }
 
-    public String execute(@RestBeanParam(name = "json") String body) {
+    public String execute(String body) {
         String resp;
         try {
             logger.info(TAG + " 入参: " + (body != null && body.length() > MAX_LOG_LEN
@@ -113,29 +105,19 @@ public class Myse18PdfPushService {
         logger.info(TAG + " 解析结果: bu=" + bu + " dt=" + dt + " dk=" + dk
                 + " ts=" + ts + " pdfSize=" + (pdf == null ? 0 : pdf.length));
 
-        // ===== 1. PDF 上传文件服务 =====
+        // 1. PDF 上传文件服务
         Long fileId = uploadPdf(dk, pdf);
 
-        // ===== 2. 按单据类型挂载（查不到则先创建空单据）=====
-        if (dt.startsWith("Q")) {
-            attachQuote(dk, fileId);
-        } else if (dt.startsWith("P")) {
-            if("P_ZBAP".equals(dt)) {
-                attachOrder(dk, fileId, "prePayFile__c");
-            }else {
-                attachOrder(dk, fileId, "orderFile__c");
-            }
-        } else if (dt.startsWith("I")) {
-            attachProformaInvoice(dk, fileId);
-        } else if (dt.startsWith("D")) {
-            attachDelivery(dk, fileId);
-        } else {
+        Target target = Target.resolve(dt);
+        if (target == null) {
             logger.warn(TAG + " 未知单据类型，附件未挂载 dt=" + dt + " dk=" + dk + " fileId=" + fileId);
+        } else {
+            attach(target, dk, fileId);
         }
         return HttpUtil.success("PDF document push processed").toJSONString();
     }
 
-    // ===================== PDF 上传 =====================
+    // PDF 上传
 
     private Long uploadPdf(String dk, byte[] pdf) throws IOException {
         RkhdBlob rkhdBlob = new RkhdBlob();
@@ -157,131 +139,79 @@ public class Myse18PdfPushService {
         return fileId;
     }
 
-    // ===================== 各单据挂载 =====================
+    /** 按 SAP 文档类型选择单据、编号字段和附件字段。 */
+    private enum Target {
+        QUOTE("报价单", Quote__c::new, QUOTE_BUSI_TYPE, "quoteNumberAutoGenerate__c", "quoteDocument__c"),
+        ORDER("订单", Order__c::new, ORDER_BUSI_TYPE, "orderNumberAutoGenerate__c", "orderFile__c"),
+        PREPAY("订单", Order__c::new, ORDER_BUSI_TYPE, "orderNumberAutoGenerate__c", "prePayFile__c"),
+        INVOICE("形式发票", ProformaInvoice__c::new, PROFORMA_INVOICE_BUSI_TYPE, "name", "document__c"),
+        DELIVERY("交货单", Delivery__c::new, DELIVERY_BUSI_TYPE, "name", "deliveryFile__c");
 
-    /** 报价单：按 quoteNumberAutoGenerate__c 定位，不存在则创建 */
-    private void attachQuote(String dk, Long fileId) throws Exception {
-        String sql = "select id from quote__c where quoteNumberAutoGenerate__c='" + dk + "'";
+        final String label;
+        final Supplier<XObject> factory;
+        final Long entityType;
+        final String numberField;
+        final String fileField;
+
+        Target(String label, Supplier<XObject> factory, Long entityType, String numberField, String fileField) {
+            this.label = label;
+            this.factory = factory;
+            this.entityType = entityType;
+            this.numberField = numberField;
+            this.fileField = fileField;
+        }
+
+        static Target resolve(String type) {
+            if (type.startsWith("Q")) {
+                return QUOTE;
+            }
+            if (type.startsWith("P")) {
+                return "P_ZBAP".equals(type) ? PREPAY : ORDER;
+            }
+            if (type.startsWith("I")) {
+                return INVOICE;
+            }
+            return type.startsWith("D") ? DELIVERY : null;
+        }
+    }
+
+    private void attach(Target target, String number, Long fileId) throws Exception {
+        XObject update = target.factory.get();
+        String sql = "select id from " + update.getApiKey() + " where " + target.numberField
+                + "='" + SapReferenceQuery.escapeLiteral(number) + "'";
         logger.debug(TAG + " SQL: " + sql);
-        Long id = firstId(XObjectService.instance().query(sql, true));
+        XObjectService service = XObjectService.instance();
+        Long id = firstId(service.query(sql, true));
         if (id == null) {
-            logger.info(TAG + " 报价单不存在，先创建 quoteNumber=" + dk);
-            Quote__c add = new Quote__c();
-            add.setEntityType(QUOTE_BUSI_TYPE);
-            add.setQuoteNumberAutoGenerate__c(dk);
-            id = XObjectService.instance().insert(add, true).getDataId();
-            logger.info(TAG + " 报价单创建结果 id=" + id);
+            logger.info(TAG + " " + target.label + "不存在，先创建 dk=" + number);
+            XObject add = target.factory.get();
+            add.setAttribute("entityType", target.entityType);
+            add.setAttribute(target.numberField, number);
+            if (target == Target.DELIVERY) {
+                add.setAttribute("delivery__c", number);
+            }
+            OperateResult created = service.insert(add, true);
+            id = created.getDataId();
+            logger.info(TAG + " " + target.label + "创建结果 id=" + id + " dk=" + number
+                    + " success=" + created.getSuccess() + " err=" + created.getErrorMessage());
         }
         if (id == null) {
-            logger.error(TAG + " 报价单定位失败，附件未挂载 dk=" + dk);
+            logger.error(TAG + " " + target.label + "定位失败，附件未挂载 dk=" + number + " fileId=" + fileId);
             return;
         }
 
-        List<Map> fileList = new ArrayList<Map>();
-        fileList.add(newFileMap(fileId));
-
-        Quote__c up = new Quote__c();
-        up.setId(id);
-        up.setQuoteDocument__c(fileList);
-        XObjectService.instance().update(up, true);
-        logger.info(TAG + " 报价单附件挂载完成 quoteId=" + id + " fileId=" + fileId
-                + " 附件数=" + fileList.size());
+        // 更新只提交 ID 和本次附件字段，不携带占位单据上的其他属性。
+        update.setId(id);
+        update.setAttribute(target.fileField, Collections.singletonList(Collections.singletonMap("id", fileId)));
+        OperateResult result = service.update(update, true);
+        String detail = target.label + " dk=" + number + " id=" + id + " field=" + target.fileField
+                + " fileId=" + fileId + " 附件数=1";
+        if (result == null || !Boolean.TRUE.equals(result.getSuccess())) {
+            logger.error(TAG + " 附件挂载失败 " + detail + " err=" + (result == null ? "无结果" : result.getErrorMessage()));
+        } else {
+            logger.info(TAG + " 附件挂载完成 " + detail);
+        }
     }
-
-    /** 订单：按 orderNumberAutoGenerate__c 定位，不存在则创建 */
-    private void attachOrder(String dk, Long fileId,String apiKey) throws Exception {
-        String sql = "select id from order__c where orderNumberAutoGenerate__c='" + dk + "'";
-        logger.debug(TAG + " SQL: " + sql);
-        Long id = firstId(XObjectService.instance().query(sql, true));
-        if (id == null) {
-            logger.info(TAG + " 订单不存在，先创建 orderNumber=" + dk);
-            Order__c add = new Order__c();
-            add.setEntityType(ORDER_BUSI_TYPE);
-            add.setOrderNumberAutoGenerate__c(dk);
-            id = XObjectService.instance().insert(add, true).getDataId();
-            logger.info(TAG + " 订单创建结果 id=" + id);
-        }
-        if (id == null) {
-            logger.error(TAG + " 订单定位失败，附件未挂载 dk=" + dk);
-            return;
-        }
-
-        List<Map> fileList = new ArrayList<>();
-
-        fileList.add(newFileMap(fileId));
-
-        Order__c up = new Order__c();
-        up.setId(id);
-        up.setAttribute(apiKey,fileList);
-        XObjectService.instance().update(up, true);
-        logger.info(TAG + " 订单附件挂载完成 orderId=" + id + " fileId=" + fileId
-                + " 附件数=" + fileList.size());
-    }
-
-    /** 形式发票：按 name 定位，不存在则创建（name 即形式发票号，无其它编号字段） */
-    private void attachProformaInvoice(String dk, Long fileId) throws Exception {
-        String sql = "select id from proformaInvoice__c where name='" + dk + "'";
-        logger.debug(TAG + " SQL: " + sql);
-        Long id = firstId(XObjectService.instance().query(sql, true));
-        if (id == null) {
-            logger.info(TAG + " 形式发票不存在，先创建 invoiceNo=" + dk);
-            ProformaInvoice__c add = new ProformaInvoice__c();
-            add.setEntityType(PROFORMA_INVOICE_BUSI_TYPE);
-            add.setName(dk);
-            id = XObjectService.instance().insert(add, true).getDataId();
-            logger.info(TAG + " 形式发票创建结果 id=" + id);
-        }
-        if (id == null) {
-            logger.error(TAG + " 形式发票定位失败，附件未挂载 dk=" + dk);
-            return;
-        }
-
-        List<Map> fileList = new ArrayList<Map>();
-
-        fileList.add(newFileMap(fileId));
-
-        ProformaInvoice__c up = new ProformaInvoice__c();
-        up.setId(id);
-        up.setDocument__c(fileList);
-        XObjectService.instance().update(up, true);
-        logger.info(TAG + " 形式发票附件挂载完成 invoiceId=" + id + " fileId=" + fileId
-                + " 附件数=" + fileList.size());
-    }
-
-    /**
-     * 交货单：按 name 定位，不存在则创建。
-     * 新建只写编号字段 delivery__c（发货单号），name 由平台自动生成。
-     */
-    private void attachDelivery(String dk, Long fileId) throws Exception {
-        String sql = "select id from delivery__c where name='" + dk + "'";
-        logger.debug(TAG + " SQL: " + sql);
-        Long id = firstId(XObjectService.instance().query(sql, true));
-        if (id == null) {
-            logger.info(TAG + " 交货单不存在，先创建 dn=" + dk);
-            Delivery__c add = new Delivery__c();
-            add.setEntityType(DELIVERY_BUSI_TYPE);
-            add.setName(dk);
-            add.setDelivery__c(dk);
-            id = XObjectService.instance().insert(add, true).getDataId();
-            logger.info(TAG + " 交货单创建结果 id=" + id);
-        }
-        if (id == null) {
-            logger.error(TAG + " 交货单定位失败，附件未挂载 dk=" + dk);
-            return;
-        }
-
-        // Delivery__c 模型未提供 document__c 的 setter/getter，走 setAttribute 覆盖式写入
-        List<Map> fileList = new ArrayList<Map>();
-        fileList.add(newFileMap(fileId));
-
-        Delivery__c up = new Delivery__c();
-        up.setId(id);
-        up.setAttribute("deliveryFile__c", fileList);
-        XObjectService.instance().update(up, true);
-        logger.info(TAG + " 交货单附件挂载完成 deliveryId=" + id + " fileId=" + fileId);
-    }
-
-    // ===================== 工具方法 =====================
 
     /** 取 XOQL 结果首条记录的 id；无记录返回 null */
     private Long firstId(QueryResult<?> res) {
@@ -291,12 +221,4 @@ public class Myse18PdfPushService {
         Object first = res.getRecords().get(0);
         return first instanceof XObject ? ((XObject) first).getId() : null;
     }
-
-    /** 附件引用结构：{"id": fileId} */
-    private Map newFileMap(Long fileId) {
-        Map map = new HashMap();
-        map.put("id", fileId);
-        return map;
-    }
-
 }

@@ -1,23 +1,13 @@
 package other.xsy.myse.apis.price;
 
-import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import com.rkhd.platform.sdk.data.model.ProductPrice__c;
 
-import static other.xsy.myse.utils.JsonValues.trimToNull;
-
-import java.util.List;
 import java.util.Map;
 
-import other.xsy.myse.apis.*;
+import static other.xsy.myse.utils.JsonValues.trimToNull;
 
-/** 报文解析与实体构造；保持原接口处理顺序与异常规则。 */
 final class PriceConditionMapper extends PriceConditionSupport {
-    private final PriceConditionService context;
-
-    PriceConditionMapper(PriceConditionService context) {
-        this.context = context;
-    }
 
     ProductPrice__c buildPrice(JSONObject conditions, Map<String, ExistingPrice> existingPriceMap,
                                        Map<String, Long> productIdMap) {
@@ -33,7 +23,7 @@ final class PriceConditionMapper extends PriceConditionSupport {
         String materialNo = trimToNull(conditions.getString("MATERIAL_NO"));
         String companyCode = conditions.getString("COMPANY_CODE");
 
-        // ====== CONDITION_INFO 嵌套对象 ======
+        // CONDITION_INFO 嵌套对象
         JSONObject conditionInfo = conditions.getJSONObject("CONDITION_INFO");
         if (conditionInfo == null) {
             throw new RuntimeException("CONDITION_INFO 不能为空 idoc=" + idocNumber);
@@ -51,13 +41,13 @@ final class PriceConditionMapper extends PriceConditionSupport {
         // COND_PRC_UNIT：JSON 中是整数(1)，模型类是 String
         String condPrcUnit = condPrcUnitInt != null ? String.valueOf(condPrcUnitInt) : null;
 
-        // ====== 物料号 → 产品 id（预查询 map，不再逐条查）======
+        // 物料号 → 产品 id（预查询 map，不再逐条查）
         Long productId = materialNo == null ? null : productIdMap.get(materialNo);
         if (materialNo != null && productId == null) {
             logger.warn(TAG + " 未找到物料号对应的产品: materialNo=" + materialNo + "，catelogNumber__c 将留空");
         }
 
-        // ====== 价格表名：SAP COND_TABLE label（505/521）→ 选项 code（1/2）======
+        // 价格表名：SAP COND_TABLE label（505/521）→ 选项 code（1/2）
         Integer condTableCode = null;
         if (condTable != null) {
             condTableCode = COND_TABLE_OPTION_MAP.get(String.valueOf(condTable));
@@ -66,8 +56,8 @@ final class PriceConditionMapper extends PriceConditionSupport {
             }
         }
 
-        // ====== 唯一键 = 订货号(catelogNumber__c) + 价格表名(condTable__c) ======
-        // 组不成唯一键 → 报错跳过（老板 2026-10-22 定：不退回 idoc 判断，也不当新增写入）
+        // 唯一键 = 订货号(catelogNumber__c) + 价格表名(condTable__c)
+        // 组不成唯一键 → 报错跳过（不退回 idoc 判断，也不当新增写入）
         if (productId == null) {
             throw new RuntimeException("订货号为空（物料号未匹配到产品，无法组成唯一键）materialNo=" + materialNo
                     + " idoc=" + idocNumber);
@@ -87,7 +77,7 @@ final class PriceConditionMapper extends PriceConditionSupport {
             pp.setEntityType(PRICE_BUSI_TYPE);
         }
 
-        // ====== 赋值 ======
+        // 赋值
         pp.setIdoc__c(idocNumber);
         pp.setSysChgDate__c(sysChgDate);
         pp.setSysChgTime__c(sysChgTime);
@@ -118,16 +108,5 @@ final class PriceConditionMapper extends PriceConditionSupport {
             return null;
         }
         return priceKey(productId, condTableCode);
-    }
-
-    String buildInClauseIds(List<Long> values) {
-        StringBuilder sb = new StringBuilder();
-        for (Long v : values) {
-            if (sb.length() > 0) {
-                sb.append(",");
-            }
-            sb.append(v);
-        }
-        return sb.toString();
     }
 }

@@ -1,5 +1,7 @@
 package other.xsy.myse.utils;
 
+import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONArray;
 import com.rkhd.platform.sdk.http.RkhdHttpClient;
 import com.rkhd.platform.sdk.http.RkhdHttpData;
 
@@ -9,11 +11,24 @@ public final class InternalXoql {
     }
 
     public static String request(String xoql) throws Exception {
-        RkhdHttpData data = RkhdHttpData.newBuilder()
+        return request(xoql, false);
+    }
+
+    /** 单据明细查询。空响应视为空行集，调用方负责异常处理。 */
+    public static JSONArray documentRows(String xoql, boolean useSimpleCode) throws Exception {
+        String response = request(xoql, useSimpleCode);
+        JSONArray records = response == null || response.trim().isEmpty()
+                ? null : XoqlRecords.documents(JSON.parseObject(response));
+        return records == null ? new JSONArray() : records;
+    }
+
+    private static String request(String xoql, boolean useSimpleCode) throws Exception {
+        RkhdHttpData.Builder builder = RkhdHttpData.newBuilder()
                 .callString("/rest/data/v2.0/query/xoql")
-                .callType("POST")
-                .formData("xoql", xoql)
-                .build();
-        return RkhdHttpClient.instance().performRequest(data);
+                .callType("POST");
+        if (useSimpleCode) {
+            builder.formData("useSimpleCode", "true");
+        }
+        return RkhdHttpClient.instance().performRequest(builder.formData("xoql", xoql).build());
     }
 }

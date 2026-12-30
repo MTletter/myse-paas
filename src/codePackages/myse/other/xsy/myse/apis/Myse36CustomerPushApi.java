@@ -1,14 +1,21 @@
 package other.xsy.myse.apis;
 
-import com.rkhd.platform.sdk.api.annotations.*;
+import com.rkhd.platform.sdk.api.annotations.RequestMethod;
+import com.rkhd.platform.sdk.api.annotations.RestApi;
+import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
+import com.rkhd.platform.sdk.api.annotations.RestMapping;
 import other.xsy.myse.apis.customer.Myse36CustomerPushService;
+import other.xsy.myse.utils.ApiLog;
 
-/** REST 入口，处理逻辑位于 customer 子包。 */
 @RestApi(baseUrl = "/myse")
-public class Myse36CustomerPushApi extends Myse36CustomerPushService {
+public class Myse36CustomerPushApi {
     @RestMapping(value = "/customer/push", method = RequestMethod.POST)
-    @Override
     public String execute(@RestBeanParam(name = "json") String body) {
-        return other.xsy.myse.utils.ApiLog.invoke("MYSE-36", body, () -> super.execute(body));
+        return ApiLog.invoke("MYSE-36", body, () -> new Myse36CustomerPushService().execute(body));
+    }
+
+    /** 兼容旧的 Java 调用入口。 */
+    public static String pushCustomer(Long accountId, Long salesOrgId) {
+        return Myse36CustomerPushService.pushCustomer(accountId, salesOrgId);
     }
 }

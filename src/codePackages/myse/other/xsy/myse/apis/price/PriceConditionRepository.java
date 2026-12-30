@@ -3,24 +3,17 @@ package other.xsy.myse.apis.price;
 import com.alibaba.fastjson.JSONObject;
 import com.rkhd.platform.sdk.model.QueryResult;
 import com.rkhd.platform.sdk.service.XoqlService;
+import other.xsy.myse.utils.SapReferenceQuery;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static other.xsy.myse.utils.JsonValues.asLongValue;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
-import java.util.HashMap;
-import java.util.Set;
-
-import other.xsy.myse.apis.*;
-
-/** 查询和关联预取；保持原接口处理顺序与异常规则。 */
 final class PriceConditionRepository extends PriceConditionSupport {
-    private final PriceConditionService context;
-
-    PriceConditionRepository(PriceConditionService context) {
-        this.context = context;
-    }
 
     Map<String, ExistingPrice> queryExistingPrices(Set<Long> productIds) {
         Map<String, ExistingPrice> map = new HashMap<>();
@@ -31,7 +24,7 @@ final class PriceConditionRepository extends PriceConditionSupport {
         for (int from = 0; from < list.size(); from += QUERY_BATCH_SIZE) {
             List<Long> part = list.subList(from, Math.min(from + QUERY_BATCH_SIZE, list.size()));
             String xoql = "SELECT id, catelogNumber__c, condTable__c, updatedAt FROM productPrice__c"
-                    + " WHERE catelogNumber__c IN (" + context.mapper.buildInClauseIds(part) + ")";
+                    + " WHERE catelogNumber__c IN (" + SapReferenceQuery.joinIds(part) + ")";
             logger.debug(TAG + " SQL: " + xoql);
             try {
                 QueryResult<JSONObject> qr = XoqlService.instance().query(xoql);
@@ -57,7 +50,7 @@ final class PriceConditionRepository extends PriceConditionSupport {
                         if (cur == null) {
                             map.put(key, new ExistingPrice(id, updatedAt, cat, condCode));
                         } else {
-                            // 同组合多条：取 updatedAt 最新的（老板 2026-10-22 定），其余不动
+                            // 同组合多条：取 updatedAt 最新的，其余不动
                             cur.dupCount++;
                             if (updatedAt > cur.updatedAt) {
                                 cur.id = id;
@@ -86,7 +79,7 @@ final class PriceConditionRepository extends PriceConditionSupport {
         List<String> list = new ArrayList<>(materialNos);
         for (int from = 0; from < list.size(); from += QUERY_BATCH_SIZE) {
             List<String> part = list.subList(from, Math.min(from + QUERY_BATCH_SIZE, list.size()));
-            String xoql = "SELECT id, productCode__c FROM product WHERE productCode__c IN (" + buildInClause(part) + ")";
+            String xoql = "SELECT id, productCode__c FROM product WHERE productCode__c IN (" + SapReferenceQuery.quotedLiterals(part) + ")";
             logger.debug(TAG + " SQL: " + xoql);
             try {
                 QueryResult<JSONObject> qr = XoqlService.instance().query(xoql);

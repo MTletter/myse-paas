@@ -1,14 +1,16 @@
 package other.xsy.myse.apis;
 
-import com.rkhd.platform.sdk.api.annotations.*;
+import com.rkhd.platform.sdk.api.annotations.RequestMethod;
+import com.rkhd.platform.sdk.api.annotations.RestApi;
+import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
+import com.rkhd.platform.sdk.api.annotations.RestMapping;
 import other.xsy.myse.apis.order.Myse07OrderModifySimulateService;
+import other.xsy.myse.utils.ApiLog;
 
-/** REST 入口，处理逻辑位于 order 子包。 */
 @RestApi(baseUrl = "/myse")
-public class Myse07OrderModifySimulateApi extends Myse07OrderModifySimulateService {
+public class Myse07OrderModifySimulateApi {
     @RestMapping(value = "/order/modify/simulate", method = RequestMethod.POST)
-    @Override
     public String execute(@RestBeanParam(name = "json") String body) {
-        return other.xsy.myse.utils.ApiLog.invoke("MYSE-07", body, () -> super.execute(body));
+        return ApiLog.invoke("MYSE-07", body, () -> new Myse07OrderModifySimulateService().execute(body));
     }
 }

@@ -1,17 +1,20 @@
 package other.xsy.myse.apis.order;
 
-import other.xsy.myse.apis.*;
-
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
 import com.rkhd.platform.sdk.data.model.Account;
 import com.rkhd.platform.sdk.service.XObjectService;
+import other.xsy.myse.apis.OrderApiBase;
+import other.xsy.myse.utils.ApiLog;
 import other.xsy.myse.utils.HttpUtil;
+import other.xsy.myse.utils.JsonValues;
 import other.xsy.myse.utils.PiConfig;
+import other.xsy.myse.utils.XoqlRecords;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 
 import static other.xsy.myse.utils.JsonValues.trimToNull;
 import static other.xsy.myse.utils.StringUtil.padKunnr;
@@ -52,26 +55,12 @@ import static other.xsy.myse.utils.StringUtil.padKunnr;
  */
 public class Myse05OrderSimulateService extends OrderApiBase {
 
-    private static String PI_URL;
-    private static String API_TOKEN;
-
     @Override
     protected String tag() {
         return "MYSE-05";
     }
 
-    /** 延迟加载 PI 配置（不在 static 块里做 SDK 查询，避免类初始化阶段类加载失败）。 */
-    private void ensureConfigLoaded() {
-        if (PI_URL == null) {
-            PiConfig.Entry c = PiConfig.get("MYSE-05");
-            if (c != null) {
-                PI_URL = c.getUrl();
-                API_TOKEN = c.getToken();
-            }
-        }
-    }
-
-    public String execute(@RestBeanParam(name = "json") String body) {
+    public String execute(String body) {
         try {
             // ---- 1. 参数校验 ----
             if (body == null || body.isEmpty()) {
@@ -79,14 +68,14 @@ public class Myse05OrderSimulateService extends OrderApiBase {
             }
 
             JSONObject requestBody = JSON.parseObject(body);
-            logger.info("MYSE-05 请求: " + other.xsy.myse.utils.ApiLog.summary(requestBody));
+            logger.info("MYSE-05 请求: " + ApiLog.summary(requestBody));
             logger.debug("MYSE-05 请求: " + requestBody.toJSONString());
-            ensureConfigLoaded();
+            PiConfig.Entry pi = PiConfig.get("MYSE-05");
 
             Object idObj = requestBody.get("id");
             // ---- 兼容旧调用：仍传订单 id 时按原逻辑查库取主记录 + 明细 ----
             if (idObj != null) {
-                Long oldOrderId = parseId(idObj);
+                Long oldOrderId = JsonValues.scalarLong(idObj);
                 if (oldOrderId == null) {
                     return HttpUtil.fail("PARAM_ERROR", "订单id(id)必须为数字").toJSONString();
                 }
@@ -95,9 +84,9 @@ public class Myse05OrderSimulateService extends OrderApiBase {
                 List<JSONObject> oldDetails = loadOrderDetails(oldOrderId);
                 String oldKunnr = padKunnr(queryKunnr(asLong(oldOrder, "purchaseId__c")));
                 JSONObject oldSap = buildOrderPayload(oldOrder, oldDetails, oldKunnr, queryProductCodes(oldDetails), "", false);
-                logger.info("MYSE-05 SAP报文(旧id模式): " + other.xsy.myse.utils.ApiLog.summary(oldSap));
+                logger.info("MYSE-05 SAP报文(旧id模式): " + ApiLog.summary(oldSap));
                 logger.debug("MYSE-05 SAP报文(旧id模式): " + oldSap.toJSONString());
-                return callPi(oldSap);
+                return callPi(pi, oldSap);
             }
 
             // ---- 新模式：前端未保存草稿数据（main + lines）直接构建报文 ----
@@ -122,17 +111,17 @@ public class Myse05OrderSimulateService extends OrderApiBase {
 
             // 售达方/送达方客户代码（main.purchaseId__c → account.kunnr__c）
             String kunnr = "";
-            Long purchaseId = readId(main.get("purchaseId__c"));
+            Long purchaseId = JsonValues.readLookupId(main, "purchaseId__c");
             if (purchaseId != null) {
                 kunnr = padKunnr(queryKunnr(purchaseId));
-                Account account=new Account();
+                Account account = new Account();
                 account.setId(purchaseId);
-                account=XObjectService.instance().get(account, true);
-                if(!account.getIsEnable__c()){
+                account = XObjectService.instance().get(account, true);
+                if (!account.getIsEnable__c()) {
                     logger.info("账户未启用，不允许操作");
-                    JSONObject RESP_QUOTATION=new JSONObject();
-                    RESP_QUOTATION.put("RETURNCODE","401");
-                    RESP_QUOTATION.put("RETURNMESSAGE","您的账户权限已被停用");
+                    JSONObject RESP_QUOTATION = new JSONObject();
+                    RESP_QUOTATION.put("RETURNCODE", "401");
+                    RESP_QUOTATION.put("RETURNMESSAGE", "您的账户权限已被停用");
                     return RESP_QUOTATION.toString();
                 }
             } else {
@@ -143,9 +132,9 @@ public class Myse05OrderSimulateService extends OrderApiBase {
             Map<Long, String> productCodeMap = queryProductCodes(details);
 
             JSONObject sapRequest = buildOrderPayload(main, details, kunnr, productCodeMap, "", false);
-            logger.info("MYSE-05 SAP报文: " + other.xsy.myse.utils.ApiLog.summary(sapRequest));
+            logger.info("MYSE-05 SAP报文: " + ApiLog.summary(sapRequest));
             logger.debug("MYSE-05 SAP报文: " + sapRequest.toJSONString());
-            return callPi(sapRequest);
+            return callPi(pi, sapRequest);
 
         } catch (Exception e) {
             logger.error("MYSE-05 执行异常", e);
@@ -154,67 +143,32 @@ public class Myse05OrderSimulateService extends OrderApiBase {
     }
 
     /** 调用 SAP PI 并返回原始响应。 */
-    private String callPi(JSONObject sapRequest) {
-        JSONObject piResponse = HttpUtil.post(PI_URL, sapRequest, API_TOKEN);
+    private String callPi(PiConfig.Entry pi, JSONObject sapRequest) {
+        JSONObject piResponse = HttpUtil.post(pi, sapRequest);
         if (piResponse == null) {
             logger.error("MYSE-05 SAP 返回为空(出站异常)");
             return HttpUtil.fail("OUTBOUND_ERROR", "SAP 返回为空(出站异常)").toJSONString();
         }
-        logger.info("MYSE-05 PI响应: " + other.xsy.myse.utils.ApiLog.summary(piResponse));
+        logger.info("MYSE-05 PI响应: " + ApiLog.summary(piResponse));
         logger.debug("MYSE-05 PI响应: " + piResponse.toJSONString());
         logger.info("MYSE-05 成功");
         return piResponse.toJSONString();
     }
 
-    private Long parseId(Object idObj) {
-        if (idObj instanceof Number) {
-            return ((Number) idObj).longValue();
-        }
-        if (idObj == null) {
-            return null;
-        }
-        try {
-            return Long.parseLong(idObj.toString().trim());
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    /** 读取字段 id：lookup 字段可能是 JSONObject{id} 或标量。 */
-    private Long readId(Object v) {
-        if (v == null) {
-            return null;
-        }
-        if (v instanceof JSONObject) {
-            v = ((JSONObject) v).get("id");
-        }
-        return parseId(v);
-    }
-
-    // ===================== 数据加载（内部 XOQL，系统鉴权）=====================
+    // 数据加载（内部 XOQL，系统鉴权）
 
     private JSONObject loadOrder(Long orderId) {
         JSONArray recs = queryInternal(
                 "SELECT id, orderNumberAutoGenerate__c, e_Bukrs__c, purchaseId__c, "
                         + "purchaseOrder__c, userName__c, shipToAddress__c,shipToCode__c.accountName shipToName,shipToCode__c.kunnr__c shipToCode "
                         + "FROM order__c WHERE id = " + orderId + " LIMIT 1");
-        if (recs != null && !recs.isEmpty()) {
-            return recs.getJSONObject(0);
-        }
-        return null;
+        return XoqlRecords.first(recs);
     }
 
     private List<JSONObject> loadOrderDetails(Long orderId) {
         JSONArray recs = queryInternal(
                 "SELECT id, posicion__c, catelogNumber__c, quantity__c, requestedDeliveryDate__c, "
                         + "shipToAddress__c, customerId__c.kunnr__c kunnr FROM orderDetail__c WHERE order__c = " + orderId);
-        if (recs == null || recs.isEmpty()) {
-            return Collections.emptyList();
-        }
-        List<JSONObject> list = new ArrayList<>();
-        for (int i = 0; i < recs.size(); i++) {
-            list.add(recs.getJSONObject(i));
-        }
-        return list;
+        return XoqlRecords.asList(recs);
     }
 }

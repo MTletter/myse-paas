@@ -3,42 +3,126 @@ package other.xsy.myse.apis.order;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
+import com.rkhd.platform.sdk.exception.ScriptBusinessException;
 import com.rkhd.platform.sdk.model.QueryResult;
-import com.rkhd.platform.sdk.http.RkhdHttpClient;
-import com.rkhd.platform.sdk.http.RkhdHttpData;
 import com.rkhd.platform.sdk.service.XoqlService;
+import other.xsy.myse.apis.push.PushQueries;
 import other.xsy.myse.utils.InternalXoql;
 import other.xsy.myse.utils.JsonValues;
+import other.xsy.myse.utils.QueryUtil;
 import other.xsy.myse.utils.SapReferenceQuery;
-import java.util.*;
+import other.xsy.myse.utils.XoqlRecords;
 
-import other.xsy.myse.apis.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
-/** 查询和关联预取；保持原接口处理顺序与异常规则。 */
+import static other.xsy.myse.apis.push.PushQueries.QUERY_BATCH_SIZE;
+import static other.xsy.myse.apis.push.SapDocumentValues.extractTs;
+import static other.xsy.myse.apis.push.SapDocumentValues.formatDate;
+import static other.xsy.myse.apis.push.SapDocumentValues.itemCustomerCode;
+import static other.xsy.myse.apis.push.SapDocumentValues.normalizeKunnr;
+import static other.xsy.myse.apis.push.SapDocumentValues.text;
+import static other.xsy.myse.apis.push.SapDocumentValues.trimToNull;
+import static other.xsy.myse.utils.SapReferenceQuery.escapeLiteral;
+
 final class OrderPushRepository extends OrderPushSupport {
     private static final int QUERY_PAGE_SIZE = 300;
     private static final int MAX_QUOTE_DETAIL_ROWS = 50000;
     private static final int MAX_SUBSCRIPTION_ROWS = 50000;
 
-    private final OrderPushService context;
+    private final PushQueries queries = new PushQueries(TAG);
 
-    OrderPushRepository(OrderPushService context) {
-        this.context = context;
+    References prefetch(List<Doc> docs) throws ScriptBusinessException {
+        Set<String> orderNumbers = new HashSet<>();
+        Set<String> kunnrs = new HashSet<>();
+        Set<String> bukrsSet = new HashSet<>();
+        Set<String> vgbels = new HashSet<>();
+        Set<String> matNos = new HashSet<>();
+        // 发货地址唯一键：送达方客户号 CUSTOMERID（头 + 行，行级缺失时回退头）
+        Set<String> shipToCodes = new HashSet<>();
+        for (Doc doc : docs) {
+            orderNumbers.add(doc.orderNumber);
+            if (doc.bukrs != null) {
+                bukrsSet.add(doc.bukrs);
+            }
+            String vgbel = text(doc.header, "VGBEL");
+            if (vgbel != null) {
+                vgbels.add(vgbel);
+            }
+            String purchaser = text(doc.header, "PURCHASERID");
+            if (purchaser != null) {
+                kunnrs.add(normalizeKunnr(purchaser));
+            }
+            String hdrCustomer = normalizeKunnr(text(doc.header, "CUSTOMERID"));
+            if (hdrCustomer != null) {
+                shipToCodes.add(hdrCustomer);
+                // 送达方客户号也入 kunnrs，反查 account（供 shipToCode__c 送达方账户赋值）
+                kunnrs.add(hdrCustomer);
+            }
+            if (doc.details == null) {
+                continue;
+            }
+            for (int i = 0; i < doc.details.size(); i++) {
+                JSONObject item = doc.details.getJSONObject(i);
+                if (item == null) {
+                    continue;
+                }
+                String matNo = text(item, "CATALOGNUMBER");
+                if (matNo != null) {
+                    matNos.add(matNo);
+                }
+                String itemCustomer = itemCustomerCode(item);
+                if (itemCustomer != null) {
+                    shipToCodes.add(normalizeKunnr(itemCustomer));
+                }
+            }
+        }
+
+        References refs = new References();
+        refs.orders = queries.orders(orderNumbers);
+        refs.quotes = queries.quotes(vgbels);
+        refs.accounts = queries.ids("account", "kunnr__c", kunnrs);
+        refs.salesOrgs = queries.ids("saleorg__c", "companyCode__c", bukrsSet);
+        refs.products = queries.ids("product", "productCode__c", matNos);
+        refs.pricesByOrg = queries.priceRestrictions(refs.products.values(), refs.salesOrgs.values());
+        refs.shipTo = queryShipToPartyIds(refs.accounts, shipToCodes);
+        refs.orderStatus = QueryUtil.picklists("order__c").values("orderStatus__c");
+        QueryUtil.Picklists lines = QueryUtil.picklists("orderDetail__c");
+        refs.lineStatus = lines.values("lineItemStatus__c");
+        refs.lineLabels = lines.labels("lineItemStatus__c");
+        return refs;
     }
 
-    Map<String, String> queryShippingPointDescMap(List<Doc> docs) {
+    /** 主单写入后才能取得本批新单 ID。 */
+    void prefetchDetails(List<Doc> docs, References refs) {
+        Set<Long> ids = new HashSet<>();
+        for (Doc doc : docs) {
+            if (doc.orderId != null) {
+                ids.add(doc.orderId);
+            }
+        }
+        refs.details = queryExistingDetailsByOrderIds(ids);
+        refs.shippingPoints = queryShippingPointDescMap(docs);
+    }
+
+    private Map<String, String> queryShippingPointDescMap(List<Doc> docs) {
         Map<String, String> map = new HashMap<>();
         try {
             // 本批用到的 VSTEL（仅用于日志与提示，不参与过滤：发运地点是主数据，直接全量取）
             Set<String> vstelUsed = new HashSet<>();
             for (Doc doc : docs) {
-                if (doc == null || doc.dtl == null) {
+                if (doc == null || doc.details == null) {
                     continue;
                 }
-                for (int i = 0; i < doc.dtl.size(); i++) {
-                    JSONObject item = doc.dtl.getJSONObject(i);
+                for (int i = 0; i < doc.details.size(); i++) {
+                    JSONObject item = doc.details.getJSONObject(i);
                     if (item != null) {
-                        String v = trimToNull(asString(item, "VSTEL"));
+                        String v = text(item, "VSTEL");
                         if (v != null) {
                             vstelUsed.add(v.toUpperCase());
                         }
@@ -80,39 +164,7 @@ final class OrderPushRepository extends OrderPushSupport {
         return map;
     }
 
-    Map<String, JSONObject> queryOrdersByNumbers(Set<String> orderNumbers) {
-        Map<String, JSONObject> map = new HashMap<>();
-        if (orderNumbers.isEmpty()) {
-            return map;
-        }
-        List<String> list = new ArrayList<>(orderNumbers);
-        for (int from = 0; from < list.size(); from += QUERY_BATCH_SIZE) {
-            List<String> part = list.subList(from, Math.min(from + QUERY_BATCH_SIZE, list.size()));
-            String xoql = "SELECT id, orderNumberAutoGenerate__c, ownerId, purchaseId__c,creator__c FROM order__c"
-                    + " WHERE orderNumberAutoGenerate__c IN (" + buildInClause(part) + ")";
-            logger.debug(TAG + " SQL: " + xoql);
-            try {
-                QueryResult<JSONObject> qr = XoqlService.instance().query(xoql);
-                if (qr != null && qr.getRecords() != null) {
-                    for (JSONObject rec : qr.getRecords()) {
-                        if (rec == null) {
-                            continue;
-                        }
-                        String num = rec.getString("orderNumberAutoGenerate__c");
-                        if (num != null) {
-                            map.put(num, rec);
-                        }
-                    }
-                }
-                logger.info(TAG + " 订单预查询: 入参=" + part.size() + " 命中=" + map.size());
-            } catch (Exception e) {
-                logger.error(TAG + " 预查询订单失败: " + e.getMessage(), e);
-            }
-        }
-        return map;
-    }
-
-    Map<String, Long> queryShipToPartyIds(Map<String, Long> accountMap, Set<String> shipToCodes) {
+    private Map<String, Long> queryShipToPartyIds(Map<String, Long> accountMap, Set<String> shipToCodes) {
         Map<String, Long> map = new HashMap<>();
         if (accountMap == null || accountMap.isEmpty() || shipToCodes == null || shipToCodes.isEmpty()) {
             return map;
@@ -136,7 +188,7 @@ final class OrderPushRepository extends OrderPushSupport {
             List<String> part = codes.subList(from, Math.min(from + QUERY_BATCH_SIZE, codes.size()));
             String xoql = "SELECT id, purchaseId__c, kunnr__c FROM shipToParty__c"
                     + " WHERE purchaseId__c IN (" + accIn + ")"
-                    + " AND kunnr__c IN (" + buildInClause(part) + ") LIMIT 0, 2000";
+                    + " AND kunnr__c IN (" + SapReferenceQuery.quotedLiterals(part) + ") LIMIT 0, 2000";
             logger.debug(TAG + " SQL: " + xoql);
             try {
                 QueryResult<JSONObject> qr = XoqlService.instance().query(xoql);
@@ -188,7 +240,7 @@ final class OrderPushRepository extends OrderPushSupport {
         Map<Long, Map<Integer, Long>> dates = new HashMap<>();
         for (int offset = 0; offset < MAX_QUOTE_DETAIL_ROWS; offset += QUERY_PAGE_SIZE) {
             String sql = baseSql + " ORDER BY id LIMIT " + offset + ", " + QUERY_PAGE_SIZE;
-            JSONArray records = extractRecords(JSON.parseObject(InternalXoql.request(sql)));
+            JSONArray records = XoqlRecords.documents(JSON.parseObject(InternalXoql.request(sql)));
             if (records == null) {
                 throw new IllegalStateException("报价明细查询响应缺少 records");
             }
@@ -239,7 +291,7 @@ final class OrderPushRepository extends OrderPushSupport {
         Map<Long, List<JSONObject>> subscriptions = new HashMap<>();
         for (int offset = 0; offset < MAX_SUBSCRIPTION_ROWS; offset += QUERY_PAGE_SIZE) {
             String sql = baseSql + " ORDER BY id LIMIT " + offset + ", " + QUERY_PAGE_SIZE;
-            JSONArray records = extractRecords(JSON.parseObject(InternalXoql.request(sql)));
+            JSONArray records = XoqlRecords.documents(JSON.parseObject(InternalXoql.request(sql)));
             if (records == null) {
                 throw new IllegalStateException("有效订阅查询响应缺少 records");
             }
@@ -257,61 +309,40 @@ final class OrderPushRepository extends OrderPushSupport {
         throw new IllegalStateException("有效订阅查询达到上限，数据不完整");
     }
 
-    Map<Long, Map<Integer, ExistingDetail>> queryExistingDetailsByOrderIds(Set<Long> orderIds) {
+    private Map<Long, Map<Integer, ExistingDetail>> queryExistingDetailsByOrderIds(Set<Long> orderIds) {
         Map<Long, Map<Integer, ExistingDetail>> map = new HashMap<>();
         if (orderIds.isEmpty()) {
             return map;
         }
-        StringBuilder inClause = new StringBuilder();
-        for (Long id : orderIds) {
-            if (inClause.length() > 0) {
-                inClause.append(",");
-            }
-            inClause.append(id);
-        }
+        String inClause = SapReferenceQuery.joinIds(orderIds);
         String xoql = "SELECT id, order__c, posicion__c, requestedDeliveryDate__c, promiseDate__c,"
                 + " lineItemStatus__c FROM orderDetail__c WHERE order__c IN (" + inClause + ")";
         logger.debug(TAG + " 内部XOQL: " + xoql);
         try {
-            RkhdHttpData httpData = RkhdHttpData.newBuilder()
-                    .callString("/rest/data/v2.0/query/xoql")
-                    .callType("POST")
-                    .formData("useSimpleCode", "true")
-                    .formData("xoql", xoql)
-                    .build();
-            String respStr = RkhdHttpClient.instance().performRequest(httpData);
-            if (respStr != null && !respStr.trim().isEmpty()) {
-                JSONArray records = extractRecords(JSON.parseObject(respStr));
-                if (records != null) {
-                    for (int i = 0; i < records.size(); i++) {
-                        JSONObject rec = records.getJSONObject(i);
-                        if (rec == null) {
-                            continue;
-                        }
-                        Object id = rec.get("id");
-                        Long orderId = rec.getLong("order__c");
-                        Integer posKey = parsePosKey(trimToNull(rec.getString("posicion__c")));
-                        if (id == null || orderId == null || posKey == null) {
-                            continue;
-                        }
-                        Map<Integer, ExistingDetail> byPos = map.get(orderId);
-                        if (byPos == null) {
-                            byPos = new HashMap<>();
-                            map.put(orderId, byPos);
-                        }
-                        ExistingDetail ref = new ExistingDetail();
-                        ref.id = Long.parseLong(id.toString());
-                        ref.requestedDeliveryDate = rec.getLong("requestedDeliveryDate__c");
-                        ref.promiseDate = rec.getLong("promiseDate__c");
-                        ref.lineItemStatus__c = rec.getInteger("lineItemStatus__c");
-                        ExistingDetail prevRef = byPos.put(posKey, ref);
-                        if (prevRef != null && !prevRef.id.equals(ref.id)) {
-                            logger.warn(TAG + " 订单明细行号重复(数字化后相同): orderId=" + orderId
-                                    + ", posKey=" + posKey + ", 已有id=" + prevRef.id + ", 本次id=" + ref.id
-                                    + "（保留先查到的 " + prevRef.id + "）");
-                            byPos.put(posKey, prevRef);
-                        }
-                    }
+            JSONArray records = InternalXoql.documentRows(xoql, true);
+            for (int i = 0; i < records.size(); i++) {
+                JSONObject rec = records.getJSONObject(i);
+                if (rec == null) {
+                    continue;
+                }
+                Object id = rec.get("id");
+                Long orderId = rec.getLong("order__c");
+                Integer posKey = parsePosKey(trimToNull(rec.getString("posicion__c")));
+                if (id == null || orderId == null || posKey == null) {
+                    continue;
+                }
+                Map<Integer, ExistingDetail> byPos = map.computeIfAbsent(orderId, key -> new HashMap<>());
+                ExistingDetail ref = new ExistingDetail();
+                ref.id = Long.parseLong(id.toString());
+                ref.requestedDeliveryDate = rec.getLong("requestedDeliveryDate__c");
+                ref.promiseDate = rec.getLong("promiseDate__c");
+                ref.lineStatus = rec.getInteger("lineItemStatus__c");
+                ExistingDetail prevRef = byPos.put(posKey, ref);
+                if (prevRef != null && !prevRef.id.equals(ref.id)) {
+                    logger.warn(TAG + " 订单明细行号重复(数字化后相同): orderId=" + orderId
+                            + ", posKey=" + posKey + ", 已有id=" + prevRef.id + ", 本次id=" + ref.id
+                            + "（保留先查到的 " + prevRef.id + "）");
+                    byPos.put(posKey, prevRef);
                 }
             }
             logger.info(TAG + " 已有明细预查询: orderId数=" + orderIds.size() + " 命中订单数=" + map.size());
@@ -321,30 +352,23 @@ final class OrderPushRepository extends OrderPushSupport {
         return map;
     }
 
-    List<Long> queryIds(String xoql) {
-        List<Long> ids = new ArrayList<>();
+    Long findOrderIdByNumber(String orderNumber) {
+        String xoql = "SELECT id FROM order__c WHERE orderNumberAutoGenerate__c = '"
+                + escapeLiteral(orderNumber) + "' LIMIT 1";
         logger.debug(TAG + " 内部XOQL: " + xoql);
         try {
-            RkhdHttpData httpData = RkhdHttpData.newBuilder()
-                    .callString("/rest/data/v2.0/query/xoql")
-                    .callType("POST")
-                    .formData("xoql", xoql)
-                    .build();
-            String respStr = RkhdHttpClient.instance().performRequest(httpData);
-            if (respStr != null && !respStr.trim().isEmpty()) {
-                JSONArray records = extractRecords(JSON.parseObject(respStr));
-                if (records != null) {
-                    for (int i = 0; i < records.size(); i++) {
-                        Object id = records.getJSONObject(i).get("id");
-                        if (id != null) {
-                            ids.add(Long.parseLong(id.toString()));
-                        }
+            JSONArray records = XoqlRecords.documents(JSON.parseObject(InternalXoql.request(xoql)));
+            if (records != null) {
+                for (int i = 0; i < records.size(); i++) {
+                    Object id = records.getJSONObject(i).get("id");
+                    if (id != null) {
+                        return Long.parseLong(id.toString());
                     }
                 }
             }
         } catch (Exception e) {
             logger.warn(TAG + " 内部XOQL查询失败: " + xoql, e);
         }
-        return ids;
+        return null;
     }
 }

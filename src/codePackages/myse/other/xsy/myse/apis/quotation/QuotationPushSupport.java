@@ -4,39 +4,32 @@ import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.rkhd.platform.sdk.data.model.QuoteDetail__c;
 import com.rkhd.platform.sdk.data.model.Quote__c;
-import com.rkhd.platform.sdk.exception.CustomConfigException;
-import com.rkhd.platform.sdk.service.CustomConfigService;
+import com.rkhd.platform.sdk.log.Logger;
+import com.rkhd.platform.sdk.log.LoggerFactory;
+import other.xsy.myse.apis.push.PushNotifications;
+import other.xsy.myse.apis.push.SapDocumentParser;
+import other.xsy.myse.utils.EntityTypes;
 
-import java.util.*;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
 
-import other.xsy.myse.apis.*;
-
-/** 本领域配置、处理状态和共用取值方法。 */
-abstract class QuotationPushSupport extends SapPushBaseApi {
-
-    protected String tag() {
-        return TAG;
-    }
-    protected Long messageCenterBusiType() {
-        return MESSAGE_CENTER_BUSI_TYPE;
-    }
+/** 单据处理状态和本领域配置。 */
+abstract class QuotationPushSupport {
+    protected static final Logger logger = LoggerFactory.getLogger();
     protected static final String TAG = "MYSE-14";
     protected static final Long QUOTE_BUSI_TYPE;
     protected static final Long QUOTE_DETAIL_BUSI_TYPE;
-    protected static final Long MESSAGE_CENTER_BUSI_TYPE;
-    protected static final int MSG_TYPE_TODO = 1;
-    protected static final int MSG_STATUS_CHANGED = 6;
+    protected static final PushNotifications MESSAGES;
+
     static {
-        try {
-            CustomConfigService instance = CustomConfigService.instance();
-            Map<String, String> configSet = instance.getConfigSet("entityType");
-            QUOTE_BUSI_TYPE=Long.parseLong(configSet.get("QUOTE_BUSI_TYPE"));
-            QUOTE_DETAIL_BUSI_TYPE=Long.parseLong(configSet.get("QUOTE_DETAIL_BUSI_TYPE"));
-            MESSAGE_CENTER_BUSI_TYPE=Long.parseLong(configSet.get("MessageCenter"));
-        } catch (CustomConfigException e) {
-            throw new RuntimeException(e);
-        }
+        EntityTypes types = new EntityTypes();
+        QUOTE_BUSI_TYPE = types.required("QUOTE_BUSI_TYPE");
+        QUOTE_DETAIL_BUSI_TYPE = types.required("QUOTE_DETAIL_BUSI_TYPE");
+        MESSAGES = new PushNotifications(TAG, types.required("MessageCenter"));
     }
+
     protected static final Map<String, Integer> SAP_UNIT_TO_CODE;
     static {
         Map<String, Integer> m = new HashMap<>();
@@ -55,21 +48,26 @@ abstract class QuotationPushSupport extends SapPushBaseApi {
         m.put("PAC", 16);                                  // 包
         SAP_UNIT_TO_CODE = Collections.unmodifiableMap(m);
     }
-    protected static class Doc {
-        JSONObject hdr;
-        JSONArray dtl;
-        String orderNumber;
-        String bukrs;
-        String returnMsg;
-        String sapQuotationOrderNo;
+    /** 每次推送独立创建，避免关联数据在不同请求之间共享。 */
+    protected static class References {
+        Map<String, JSONObject> quotes;
+        Map<String, Long> accounts;
+        Map<String, Long> salesOrgs;
+        Map<String, Long> products;
+        Map<Long, Map<Long, String>> pricesByOrg;
+        Map<String, Integer> statusValues;
+        Map<Integer, String> statusLabels;
+        Map<Long, Map<String, ExistingDetail>> details;
+    }
+
+    protected static class Doc extends SapDocumentParser.Document {
         Long quoteId;
-        int changedCount;
         String pmsFlag;
         String pmsId;
-        String actionCode;
     }
+
     protected static class PendingQuote {
-        Quote__c q;
+        Quote__c quote;
         Doc doc;
         Integer oldStatus;
         Integer newStatus;
@@ -78,18 +76,18 @@ abstract class QuotationPushSupport extends SapPushBaseApi {
         Long notifyAccountId;
         Long notifyOwnerId;
     }
+
     protected static class PendingDetail {
-        QuoteDetail__c d;
-        Doc doc;
+        QuoteDetail__c detail;
         Long quoteId;
         String posKey;
-        Long rdd;
-        boolean dateChanged;
     }
+
     protected static class ExistingDetail {
         Long id;
         Long requestedDeliveryDate;
     }
+
     protected Integer extractStatusValue(Object o, Map<String, Integer> apiKeyToValue,
                                        Map<Integer, String> valueToLabel) {
         if (o == null) {
@@ -133,6 +131,7 @@ abstract class QuotationPushSupport extends SapPushBaseApi {
         }
         return null;
     }
+
     protected String normalizePos(String p) {
         if (p == null) {
             return null;
@@ -144,6 +143,7 @@ abstract class QuotationPushSupport extends SapPushBaseApi {
         String stripped = s.replaceFirst("^0+", "");
         return stripped.isEmpty() ? "0" : stripped;
     }
+
     protected Integer mapSalesUnit(String sapUnit) {
         if (sapUnit == null) {
             return null;

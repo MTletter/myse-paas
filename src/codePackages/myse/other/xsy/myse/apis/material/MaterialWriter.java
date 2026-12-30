@@ -3,29 +3,26 @@ package other.xsy.myse.apis.material;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
+import com.rkhd.platform.sdk.data.model.Product;
+import com.rkhd.platform.sdk.data.model.ProductOrg__c;
+import com.rkhd.platform.sdk.data.model.ProductPack__c;
+import com.rkhd.platform.sdk.http.RkhdHttpClient;
+import com.rkhd.platform.sdk.http.RkhdHttpData;
 import com.rkhd.platform.sdk.model.BatchOperateResult;
 import com.rkhd.platform.sdk.model.OperateResult;
 import com.rkhd.platform.sdk.model.XObject;
 import com.rkhd.platform.sdk.service.XObjectService;
-import com.rkhd.platform.sdk.http.RkhdHttpClient;
-import com.rkhd.platform.sdk.http.RkhdHttpData;
-import com.rkhd.platform.sdk.data.model.Product;
-import com.rkhd.platform.sdk.data.model.ProductOrg__c;
-import com.rkhd.platform.sdk.data.model.ProductPack__c;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import other.xsy.myse.apis.*;
-
-/** 批量写入和回写；保持原接口处理顺序与异常规则。 */
 final class MaterialWriter extends MaterialSupport {
-    private final MaterialService context;
+    private final MaterialRepository repository;
 
-    MaterialWriter(MaterialService context) {
-        this.context = context;
+    MaterialWriter(MaterialRepository repository) {
+        this.repository = repository;
     }
 
     Long upsertProduct(JSONObject material, String materialNo, String materialDesc,
@@ -89,7 +86,7 @@ final class MaterialWriter extends MaterialSupport {
     void syncProductOrgs(Long productId, JSONArray salesArea, String materialNo,
                                  Map<String, Long> salesOrgMap) throws Exception {
         // 已有记录：唯一键 → 记录 id
-        Map<String, Long> existing = context.repository.queryExistingProductOrgs(productId);
+        Map<String, Long> existing = repository.queryExistingProductOrgs(productId);
 
         // 本次报文构建：唯一键 → 记录（同一唯一键后出现的覆盖先出现的）
         Map<String, ProductOrg__c> byKey = new LinkedHashMap<String, ProductOrg__c>();
@@ -138,12 +135,12 @@ final class MaterialWriter extends MaterialSupport {
             if ((v = item.getString("RestrictionPrice")) != null) org.setPriceRestriction__c(v);
             if ((v = item.getString("MATERIAL_GROUP2")) != null) org.setMvgr2__c(v);
             if ((v = item.getString("MOQ")) != null) {
-                Double moq=Double.parseDouble(v);
+                Double moq = Double.parseDouble(v);
                 org.setMoq__c(moq.longValue());
             }
             //  DELIVERY_UNIT
             if ((v = item.getString("DELIVERY_UNIT")) != null) {
-                Double deUnit=Double.parseDouble(v);
+                Double deUnit = Double.parseDouble(v);
                 org.setDeliveryUnit__c(deUnit.longValue());
             }
 
@@ -294,7 +291,7 @@ final class MaterialWriter extends MaterialSupport {
             toDelete.add(stub);
         }
         try {
-            XObjectService.instance().delete(toDelete,true);
+            XObjectService.instance().delete(toDelete, true);
             logger.info(TAG + " 删除旧子表成功 entity=" + entityApiName + " productId=" + productId + " 数量=" + ids.size());
         } catch (Exception e) {
             throw new RuntimeException("删除旧子表失败 entity=" + entityApiName + ": " + e.getMessage(), e);

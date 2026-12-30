@@ -37,6 +37,7 @@ import java.util.*;
  *     {
  *       id:          String,  // roleRequest 记录id，"去处理"跳转详情用
  *       userName:    String,  // 申请人姓名
+ *       mobile:   String,  // 申请人填写的手机号
  *       roleBefore:  String,  // 变更前角色名("、"拼接)
  *       roleAfter:   String,  // 变更后角色名
  *       accountName: String,  // 账户名
@@ -163,7 +164,7 @@ public class ApprovalListApi extends ApprovalBaseApi {
 
         // ===== 查基础记录 =====
         String baseSql = "SELECT id, applyUser__c, account__c, "
-                + "roleBefore__c, roleAfter__c, status__c, createdAt "
+                + "roleBefore__c, roleAfter__c, status__c, mobile__c, createdAt "
                 + "FROM roleRequest__c" + where
                 + " ORDER BY " + orderBy + " LIMIT 0, 5000";
         QueryResult<JSONObject> baseRt = queryWithLog(TAG, "roleRequest__c", baseSql);
@@ -212,6 +213,7 @@ public class ApprovalListApi extends ApprovalBaseApi {
                 String uid = str(r.get("applyUser__c"));
                 JSONObject userInfo = userMap.get(uid);
                 item.put("userName", userInfo != null ? str(userInfo.get("name")) : "");
+                item.put("mobile", str(r.get("mobile__c")));
 
                 item.put("roleBefore", buildRoleDisplay(str(r.get("roleBefore__c")), roleNameMap));
                 item.put("roleAfter", buildRoleDisplay(str(r.get("roleAfter__c")), roleNameMap));

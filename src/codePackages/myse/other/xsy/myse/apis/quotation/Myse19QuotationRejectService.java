@@ -2,19 +2,24 @@ package other.xsy.myse.apis.quotation;
 
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
 import com.rkhd.platform.sdk.data.model.MessageCenter__c;
 import com.rkhd.platform.sdk.data.model.Quote__c;
+import com.rkhd.platform.sdk.log.Logger;
+import com.rkhd.platform.sdk.log.LoggerFactory;
 import com.rkhd.platform.sdk.model.OperateResult;
 import com.rkhd.platform.sdk.model.QueryResult;
 import com.rkhd.platform.sdk.service.CustomConfigService;
 import com.rkhd.platform.sdk.service.XObjectService;
-import other.xsy.myse.apis.SapPushBaseApi;
+import other.xsy.myse.apis.push.PushNotifications;
+import other.xsy.myse.utils.ApiLog;
 import other.xsy.myse.utils.HttpUtil;
 import other.xsy.myse.utils.PiConfig;
 import other.xsy.myse.utils.QueryUtil;
 
 import java.util.Map;
+
+import static other.xsy.myse.apis.push.SapDocumentValues.trimToNull;
+import static other.xsy.myse.utils.SapReferenceQuery.escapeLiteral;
 
 /**
  * MYSE-19 报价单拒单
@@ -30,22 +35,14 @@ import java.util.Map;
  * 拒绝原因 refusalReason__c（选项序号）经选项集反查 <b>apiKey（Y1~Y4）</b>填入 IV_ABGRU，
  * 同步成功后回写报价单状态 quoteStatus__c = 5（拒单），并发送站内通知。</p>
  */
-public class Myse19QuotationRejectService extends SapPushBaseApi {
+public class Myse19QuotationRejectService {
 
     private static final String TAG = "MYSE-19";
     private static final Integer QUOTE_STATUS_REJECTED = 5;
 
-    private static  String PI_URL ;
+    private static final Logger logger = LoggerFactory.getLogger();
 
-    private static  String API_TOKEN;
-
-    @Override
-    protected String tag() {
-        return TAG;
-    }
-
-    @Override
-    protected Long messageCenterBusiType() {
+    private Long messageCenterBusiType() {
         try {
             Map<String, String> config = CustomConfigService.instance().getConfigSet("entityType");
             String value = config == null ? null : trimToNull(config.get("MessageCenter"));
@@ -56,18 +53,7 @@ public class Myse19QuotationRejectService extends SapPushBaseApi {
         }
     }
 
-    /** 延迟加载 PI 配置（不在 static 块里做 SDK 查询，避免类初始化阶段类加载失败）。 */
-    private static void ensureConfigLoaded() {
-        if (PI_URL == null) {
-            PiConfig.Entry c = PiConfig.get("MYSE-19");
-            if (c != null) {
-                PI_URL = c.getUrl();
-                API_TOKEN = c.getToken();
-            }
-        }
-    }
-
-    public String execute(@RestBeanParam(name="json") String body) {
+    public String execute(String body) {
         try {
             if (body == null || body.isEmpty()) {
                 return HttpUtil.fail("PARAM_EMPTY", "请求体不能为空").toJSONString();
@@ -75,16 +61,16 @@ public class Myse19QuotationRejectService extends SapPushBaseApi {
 
             JSONObject requestBody = JSON.parseObject(body);
 
-            // ===== 1) 前端仅传报价单对象 id =====
+            // 前端仅传报价单对象 id
             Long quoteId = requestBody.getLong("id");
             Integer refusalReason = requestBody.getInteger("refusalReason__c");
             if (quoteId == null) {
                 return HttpUtil.fail("PARAM_ERROR", "报价单id(id)不能为空").toJSONString();
             }
             logger.info("MYSE-19 报价单拒单请求 quoteId=" + quoteId);
-            ensureConfigLoaded();
+            PiConfig.Entry pi = PiConfig.get("MYSE-19");
 
-            // ===== 2) 按 id 查报价单，取 SAP 单号 quoteNumberAutoGenerate__c =====
+            // 按 id 查报价单，取 SAP 单号 quoteNumberAutoGenerate__c
             Quote__c quote = new Quote__c();
             quote.setId(quoteId);
             quote = XObjectService.instance().get(quote, true);
@@ -93,7 +79,7 @@ public class Myse19QuotationRejectService extends SapPushBaseApi {
                 return HttpUtil.fail("PARAM_ERROR", "报价单未生成编号 quoteNumberAutoGenerate__c，无法拒单").toJSONString();
             }
 
-            // ===== 3) 组装 SAP 入参（IV_ABGRU 传拒绝原因选项的 apiKey） =====
+            // 组装 SAP 入参（IV_ABGRU 传拒绝原因选项的 apiKey）
             String abgru = resolveRefusalApiKey(refusalReason);
             JSONObject sapPayload = new JSONObject();
             sapPayload.put("IV_ABGRU", abgru);
@@ -102,15 +88,15 @@ public class Myse19QuotationRejectService extends SapPushBaseApi {
             JSONObject ret = new JSONObject();
             ret.put("item", new JSONObject());
             sapPayload.put("RETURN", ret);
-            logger.info("MYSE-19 SAP报文: " + other.xsy.myse.utils.ApiLog.summary(sapPayload));
+            logger.info("MYSE-19 SAP报文: " + ApiLog.summary(sapPayload));
             logger.debug("MYSE-19 SAP报文: " + sapPayload.toJSONString());
 
-            // ===== 4) 出站调用 SAP PI =====
-            JSONObject piResponse = HttpUtil.post(PI_URL, sapPayload, API_TOKEN);
-            logger.info("MYSE-19 piResponse: " + other.xsy.myse.utils.ApiLog.summary(piResponse));
+            // 出站调用 SAP PI
+            JSONObject piResponse = HttpUtil.post(pi, sapPayload);
+            logger.info("MYSE-19 piResponse: " + ApiLog.summary(piResponse));
             logger.debug("MYSE-19 piResponse: " + piResponse);
 
-            // ===== 5) 调用失败（含网关/出站异常）不更新状态 =====
+            // 调用失败（含网关/出站异常）不更新状态
             if (piResponse == null || piResponse.containsKey("error")) {
                 String errMsg = piResponse == null ? "SAP PI 返回为空" : piResponse.getString("error");
                 JSONObject result = piResponse == null ? null : piResponse.getJSONObject("RETURN");
@@ -123,7 +109,7 @@ public class Myse19QuotationRejectService extends SapPushBaseApi {
                 return HttpUtil.fail("OUTBOUND_ERROR", "SAP PI 调用失败: " + errMsg).toJSONString();
             }
 
-            // ===== 5.5) SAP 业务失败（RETURNCODE=E）不更新状态 =====
+            // SAP 业务失败（RETURNCODE=E）不更新状态
             String returnCode = piResponse.getString("RETURNCODE");
             if ("E".equalsIgnoreCase(returnCode)) {
                 String errMsg = piResponse.getString("RETURNMESSAGE");
@@ -218,7 +204,7 @@ public class Myse19QuotationRejectService extends SapPushBaseApi {
     private void closeConfirmationTodo(String quoteNumber) {
         try {
             String sql = "SELECT id FROM messageCenter__c WHERE isHandle__c = 2 AND todoType__c = 2"
-                    + " AND messageType__c = 1 AND dataId__c = '" + escape(quoteNumber) + "'";
+                    + " AND messageType__c = 1 AND dataId__c = '" + escapeLiteral(quoteNumber) + "'";
             logger.info(TAG + " 查询待确认待办 SQL: " + sql);
             XObjectService service = XObjectService.instance();
             QueryResult<MessageCenter__c> result = service.query(sql, true);
@@ -244,9 +230,10 @@ public class Myse19QuotationRejectService extends SapPushBaseApi {
             return;
         }
         try {
-            MessageCenter__c message = newNotification("【通知】报价单已拒单",
+            PushNotifications messages = new PushNotifications(TAG, messageCenterBusiType());
+            MessageCenter__c message = messages.create("【通知】报价单已拒单",
                     "报价单 " + quoteNumber + " 已拒单。", accountId, ownerId, quoteNumber, "quote__c",
-                    QuotationPushSupport.MSG_STATUS_CHANGED);
+                    PushNotifications.STATUS_CHANGED);
             if (message.getEntityType() == null) {
                 logger.warn(TAG + " 未配置消息中心业务类型，跳过拒单通知 quoteId=" + quote.getId());
                 return;

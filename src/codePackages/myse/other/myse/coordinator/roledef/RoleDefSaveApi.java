@@ -171,7 +171,7 @@ public class RoleDefSaveApi extends UserPermissionBaseApi {
         }
         logger.info(TAG + " 角色权限变更标记 accountId=" + accountId + ", roleId=" + roleId
                 + ", 命中用户数=" + userIds.size() + ", 标记成功数=" + marked);
-        notifyRolePermissionChange(accountRoleId, accountId, roleId, beforeDesIds, afterDesIds, userIds);
+//        notifyRolePermissionChange(accountRoleId, accountId, roleId, beforeDesIds, afterDesIds, userIds);
 
         return HttpUtil.success(null).toJSONString();
     }

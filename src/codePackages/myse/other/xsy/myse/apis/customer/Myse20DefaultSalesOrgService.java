@@ -1,12 +1,10 @@
 package other.xsy.myse.apis.customer;
 
-import other.xsy.myse.apis.*;
-
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
 import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
+import other.xsy.myse.utils.ApiLog;
 import other.xsy.myse.utils.HttpUtil;
 import other.xsy.myse.utils.PiConfig;
 
@@ -25,36 +23,21 @@ public class Myse20DefaultSalesOrgService {
 
     private static final Logger logger = LoggerFactory.getLogger();
 
-    private static  String PI_URL ;
-
-    private static  String API_TOKEN;
-
-    /** 延迟加载 PI 配置（不在 static 块里做 SDK 查询，避免类初始化阶段类加载失败）。 */
-    private static void ensureConfigLoaded() {
-        if (PI_URL == null) {
-            PiConfig.Entry c = PiConfig.get("MYSE-20");
-            if (c != null) {
-                PI_URL = c.getUrl();
-                API_TOKEN = c.getToken();
-            }
-        }
-    }
-
-    public String execute(@RestBeanParam(name="json") String body) {
+    public String execute(String body) {
         try {
             if (body == null || body.isEmpty()) {
                 return HttpUtil.fail("PARAM_EMPTY", "请求体不能为空").toJSONString();
             }
 
             JSONObject requestBody = JSON.parseObject(body);
-            logger.info("MYSE-20 查询客户默认SalesOrg请求: " + other.xsy.myse.utils.ApiLog.summary(requestBody));
+            logger.info("MYSE-20 查询客户默认SalesOrg请求: " + ApiLog.summary(requestBody));
             logger.debug("MYSE-20 查询客户默认SalesOrg请求: " + requestBody.toJSONString());
-            ensureConfigLoaded();
+            PiConfig.Entry pi = PiConfig.get("MYSE-20");
 
-            JSONObject piResponse = HttpUtil.post(PI_URL, requestBody, API_TOKEN);
+            JSONObject piResponse = HttpUtil.post(pi, requestBody);
 
             // 注：出站失败 / SAP RETURNCODE=E 的拦截暂不启用，响应直接透传给前端
-            logger.info("MYSE-20 查询客户默认SalesOrg成功:"+piResponse);
+            logger.info("MYSE-20 查询客户默认SalesOrg成功:" + piResponse);
             return piResponse.toString();
 
         } catch (Exception e) {

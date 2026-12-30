@@ -8,15 +8,11 @@ import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
 import com.rkhd.platform.sdk.model.DataModel;
 import com.rkhd.platform.sdk.model.QueryResult;
-import com.rkhd.platform.sdk.model.XObject;
 import com.rkhd.platform.sdk.param.ScriptTriggerParam;
 import com.rkhd.platform.sdk.param.ScriptTriggerResult;
 import com.rkhd.platform.sdk.service.XoqlService;
 import com.rkhd.platform.sdk.trigger.DataResult;
-import com.rkhd.platform.sdk.trigger.Trigger;
-import com.rkhd.platform.sdk.trigger.TriggerRequest;
-import com.rkhd.platform.sdk.trigger.TriggerResponse;
-import other.xsy.myse.apis.Myse36CustomerPushApi;
+import other.xsy.myse.apis.customer.Myse36CustomerPushService;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,7 +22,7 @@ import java.util.List;
  *
  * <p>挂载方式：脚本注册 scriptTrigger.xml，对象 account，operate=update，position=after。
  * 当客户 <b>isEnable__c</b> 字段真正发生变化（true↔false 切换）时，同步调用
- * {@link Myse36CustomerPushApi#pushCustomer} 将启用状态推送到 SAP ERP。</p>
+ * {@link Myse36CustomerPushService#pushCustomer} 将启用状态推送到 SAP ERP。</p>
  *
  * <p>触发判断：after 位置拿到的 dataList 是变更后的对象，无法直接拿旧值，
  * 故按记录 id 反查库里的 isEnable__c 旧值做比较，仅在真正变化时推送（避免其它字段
@@ -35,7 +31,7 @@ import java.util.List;
  * <p>销售组织来源：客户可能关联多个销售组织（accountSalesOrg__c，purchaseId__c 关联客户），
  * 逐条取出 salesOrg__c 各推送一次。</p>
  *
- * <p>容错：老板要求同步调用——任一销售组织推送失败，整条记录标记失败（success=false），
+ * <p>容错：同步调用时，任一销售组织推送失败，整条记录标记失败（success=false），
  * 从而阻断 account 保存，保证 mySE 与 SAP 启用状态一致。</p>
  */
 public class AccountEnablePushTrigger implements ScriptTrigger {
@@ -67,16 +63,16 @@ public class AccountEnablePushTrigger implements ScriptTrigger {
      */
     private void handleOne(Long accountId, DataModel xObject) throws Exception {
 
-        // ===== 2) 查客户关联的销售组织（accountSalesOrg__c.purchaseId__c = accountId） =====
+        // 查客户关联的销售组织（accountSalesOrg__c.purchaseId__c = accountId）
         List<Long> salesOrgIds = querySalesOrgIds(accountId);
         if (salesOrgIds.isEmpty()) {
             logger.warn("MYSE-36 trigger 客户未关联销售组织 accountId=" + accountId + "（跳过推送）");
             return;
         }
 
-        // ===== 3) 逐销售组织同步推送 =====
+        // 逐销售组织同步推送
         for (Long salesOrgId : salesOrgIds) {
-            String result = Myse36CustomerPushApi.pushCustomer(accountId, salesOrgId);
+            String result = Myse36CustomerPushService.pushCustomer(accountId, salesOrgId);
             logger.info("MYSE-36 trigger 推送结果 accountId=" + accountId + ", salesOrgId=" + salesOrgId
                     + " => " + result);
             if (isFail(result)) {

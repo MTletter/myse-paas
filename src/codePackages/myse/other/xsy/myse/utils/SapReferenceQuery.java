@@ -1,7 +1,14 @@
 package other.xsy.myse.utils;
 
 import com.alibaba.fastjson.JSONObject;
-import java.util.*;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.StringJoiner;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
@@ -68,6 +75,19 @@ public final class SapReferenceQuery {
             }
         }
         return out;
+    }
+
+    /** SDK XOQL 的双单引号转义，与内部查询的反斜杠转义分开。 */
+    public static String escapeLiteral(String value) {
+        return value == null ? null : value.replace("'", "''");
+    }
+
+    public static String quotedLiterals(Collection<String> values) {
+        StringJoiner joined = new StringJoiner(",");
+        for (String value : values) {
+            joined.add("'" + (value == null ? "" : escapeLiteral(value)) + "'");
+        }
+        return joined.toString();
     }
 
     /** 与 JsonValues.escape 使用同一转义规则，不与双单引号转义的查询混用。 */

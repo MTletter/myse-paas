@@ -6,6 +6,7 @@ import com.alibaba.fastjson.JSONObject;
 import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
 import other.xsy.myse.utils.InternalXoql;
+import other.xsy.myse.utils.JsonValues;
 import other.xsy.myse.utils.XoqlRecords;
 
 import java.util.List;
@@ -40,7 +41,7 @@ public abstract class OrderModifyApiBase {
     /** 子类返回自己的日志 TAG（MYSE-07 / MYSE-08） */
     protected abstract String tag();
 
-    // ===================== 封装 SAP 报文 =====================
+    // 封装 SAP 报文
 
     /**
      * 组装 SAP 订单修改报文：ZHEADER_IN（订单头）+ ZITEM_IN（订单行，只含前端指定的行）。
@@ -76,7 +77,7 @@ public abstract class OrderModifyApiBase {
         return root;
     }
 
-    // ===================== 数据加载（内部 XOQL，系统鉴权）=====================
+    // 数据加载（内部 XOQL，系统鉴权）
 
     /** 内部 XOQL 查询（系统鉴权，绕过 API 上下文对象级权限隔离），返回 records 数组；日志含 SQL/行数/耗时。 */
     protected JSONArray queryInternal(String xoql) {
@@ -99,7 +100,7 @@ public abstract class OrderModifyApiBase {
         return XoqlRecords.arrays(resp);
     }
 
-    // ===================== 日志 / 工具方法 =====================
+    // 日志 / 工具方法
 
     /** 明细摘要：id/行号/期望发货日期/客户代码，便于核对下发内容。 */
     protected String describeDetails(List<JSONObject> details) {
@@ -130,17 +131,7 @@ public abstract class OrderModifyApiBase {
         return s.substring(0, LOG_MAX_LEN) + "...(共" + s.length() + "字符，已截断)";
     }
 
-    protected static Long toLong(Object v) {
-        if (v == null) {
-            return null;
-        }
-        if (v instanceof Number) {
-            return ((Number) v).longValue();
-        }
-        try {
-            return Long.parseLong(v.toString().trim());
-        } catch (Exception e) {
-            return null;
-        }
+    protected static Long toLong(Object value) {
+        return JsonValues.scalarLong(value);
     }
 }

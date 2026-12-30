@@ -1,12 +1,10 @@
 package other.xsy.myse.apis.order;
 
-import other.xsy.myse.apis.*;
-
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
 import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
+import other.xsy.myse.utils.ApiLog;
 import other.xsy.myse.utils.HttpUtil;
 import other.xsy.myse.utils.PiConfig;
 
@@ -25,33 +23,18 @@ public class Myse10ShippingScheduleService {
 
     private static final Logger logger = LoggerFactory.getLogger();
 
-    private static  String PI_URL ;
-
-    private static  String API_TOKEN;
-
-    /** 延迟加载 PI 配置（不在 static 块里做 SDK 查询，避免类初始化阶段类加载失败）。 */
-    private static void ensureConfigLoaded() {
-        if (PI_URL == null) {
-            PiConfig.Entry c = PiConfig.get("MYSE-10");
-            if (c != null) {
-                PI_URL = c.getUrl();
-                API_TOKEN = c.getToken();
-            }
-        }
-    }
-
-    public String execute(@RestBeanParam(name="json") String body) {
+    public String execute(String body) {
         try {
             if (body == null || body.isEmpty()) {
                 return HttpUtil.fail("PARAM_EMPTY", "请求体不能为空").toJSONString();
             }
 
             JSONObject requestBody = JSON.parseObject(body);
-            logger.info("MYSE-10 请求: " + other.xsy.myse.utils.ApiLog.summary(requestBody));
+            logger.info("MYSE-10 请求: " + ApiLog.summary(requestBody));
             logger.debug("MYSE-10 请求: " + requestBody.toJSONString());
-            ensureConfigLoaded();
+            PiConfig.Entry pi = PiConfig.get("MYSE-10");
 
-            JSONObject piResponse = HttpUtil.post(PI_URL, requestBody, API_TOKEN);
+            JSONObject piResponse = HttpUtil.post(pi, requestBody);
 
             if (piResponse.containsKey("error")) {
                 logger.error("MYSE-10 SAP PI 调用失败: " + piResponse.toJSONString());

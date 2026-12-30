@@ -2,13 +2,10 @@ package other.xsy.myse.apis.customer;
 
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.api.annotations.*;
 import com.rkhd.platform.sdk.data.model.Account;
 import com.rkhd.platform.sdk.data.model.AccountSalesOrg__c;
 import com.rkhd.platform.sdk.data.model.Department;
 import com.rkhd.platform.sdk.data.model.ShipToParty__c;
-
-import static other.xsy.myse.utils.JsonValues.trimToNull;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -16,15 +13,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import other.xsy.myse.apis.*;
+import static other.xsy.myse.utils.JsonValues.trimToNull;
 
-/** 报文解析与实体构造；保持原接口处理顺序与异常规则。 */
 final class CustomerMasterMapper extends CustomerMasterSupport {
-    private final CustomerMasterService context;
-
-    CustomerMasterMapper(CustomerMasterService context) {
-        this.context = context;
-    }
 
     Account buildAccount(JSONObject cust, Long existingId) {
         String kunnr = trimToNull(cust.getString("KUNNR"));
@@ -99,13 +90,13 @@ final class CustomerMasterMapper extends CustomerMasterSupport {
         setAttr(account, "bankA__c", bankA);
         setAttr(account, "bankN__c", bankN);
 
-        setAttr(account,"cassd__c",cust.getString("CASSD"));
-        setAttr(account,"loevm__c", cust.getString("LOEVM"));
+        setAttr(account, "cassd__c", cust.getString("CASSD"));
+        setAttr(account, "loevm__c", cust.getString("LOEVM"));
 
         return account;
     }
 
-    public Department buildFirstPushDepartment(Account account, String kunnr, Long accountId,Long busiType) {
+    public Department buildFirstPushDepartment(Account account, String kunnr, Long accountId, Long busiType) {
         Department dept = new Department();
         dept.setEntityType(busiType);
         dept.setDepartName(account.getAccountName());

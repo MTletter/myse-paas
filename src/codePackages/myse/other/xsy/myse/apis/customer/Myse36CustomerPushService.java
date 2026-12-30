@@ -1,14 +1,12 @@
 package other.xsy.myse.apis.customer;
 
-import other.xsy.myse.apis.*;
-
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
 import com.rkhd.platform.sdk.log.Logger;
 import com.rkhd.platform.sdk.log.LoggerFactory;
 import com.rkhd.platform.sdk.model.QueryResult;
 import com.rkhd.platform.sdk.service.XoqlService;
+import other.xsy.myse.utils.ApiLog;
 import other.xsy.myse.utils.HttpUtil;
 import other.xsy.myse.utils.PiConfig;
 
@@ -43,22 +41,7 @@ public class Myse36CustomerPushService {
 
     private static final Logger logger = LoggerFactory.getLogger();
 
-    private static  String PI_URL ;
-
-    private static  String API_TOKEN;
-
-    /** 延迟加载 PI 配置（不在 static 块里做 SDK 查询，避免类初始化阶段类加载失败）。 */
-    private static void ensureConfigLoaded() {
-        if (PI_URL == null) {
-            PiConfig.Entry c = PiConfig.get("MYSE-36");
-            if (c != null) {
-                PI_URL = c.getUrl();
-                API_TOKEN = c.getToken();
-            }
-        }
-    }
-
-    public String execute(@RestBeanParam(name="json") String body) {
+    public String execute(String body) {
         try {
             if (body == null || body.isEmpty()) {
                 return HttpUtil.fail("PARAM_EMPTY", "请求体不能为空").toJSONString();
@@ -66,7 +49,7 @@ public class Myse36CustomerPushService {
 
             JSONObject requestBody = JSON.parseObject(body);
 
-            // ===== 1) 前端传客户对象 id 和销售组织 id =====
+            // 前端传客户对象 id 和销售组织 id
             Long accountId = requestBody.getLong("id");
             Long salesOrgId = requestBody.getLong("salesOrgId");
             if (accountId == null) {
@@ -95,7 +78,7 @@ public class Myse36CustomerPushService {
      */
     public static String pushCustomer(Long accountId, Long salesOrgId) {
         try {
-            ensureConfigLoaded();
+            PiConfig.Entry pi = PiConfig.get("MYSE-36");
             if (accountId == null) {
                 return HttpUtil.fail("PARAM_ERROR", "客户id(id)不能为空").toJSONString();
             }
@@ -103,7 +86,7 @@ public class Myse36CustomerPushService {
                 return HttpUtil.fail("PARAM_ERROR", "销售组织id(salesOrgId)不能为空").toJSONString();
             }
 
-            // ===== 2) 查客户：kunnr__c（客户ID）、isEnable__c（是否启用） =====
+            // 查客户：kunnr__c（客户ID）、isEnable__c（是否启用）
             JSONObject account = queryAccount(accountId);
             if (account == null) {
                 return HttpUtil.fail("PARAM_ERROR", "客户不存在 accountId=" + accountId).toJSONString();
@@ -114,33 +97,33 @@ public class Myse36CustomerPushService {
             }
             String active = isTruthy(account.get("isEnable__c")) ? "X" : "";
 
-            // ===== 3) 查销售组织编码（salesOrgId → saleorg__c.name） =====
+            // 查销售组织编码（salesOrgId → saleorg__c.name）
             String vkorg = querySalesOrgName(salesOrgId);
             if (vkorg.isEmpty()) {
                 return HttpUtil.fail("PARAM_ERROR", "销售组织不存在 salesOrgId=" + salesOrgId).toJSONString();
             }
 
-            // ===== 4) 组装 SAP 入参 =====
+            // 组装 SAP 入参
             JSONObject itData = new JSONObject();
             itData.put("item", buildItem(kunnr, vkorg, active));
             JSONObject sapPayload = new JSONObject();
             sapPayload.put("IT_DATA", itData);
-            logger.info("MYSE-36 SAP报文: " + other.xsy.myse.utils.ApiLog.summary(sapPayload));
+            logger.info("MYSE-36 SAP报文: " + ApiLog.summary(sapPayload));
             logger.debug("MYSE-36 SAP报文: " + sapPayload.toJSONString());
 
-            // ===== 5) 出站调用 SAP PI =====
-            JSONObject piResponse = HttpUtil.post(PI_URL, sapPayload, API_TOKEN);
-            logger.info("MYSE-36 piResponse: " + other.xsy.myse.utils.ApiLog.summary(piResponse));
+            // 出站调用 SAP PI
+            JSONObject piResponse = HttpUtil.post(pi, sapPayload);
+            logger.info("MYSE-36 piResponse: " + ApiLog.summary(piResponse));
             logger.debug("MYSE-36 piResponse: " + piResponse.toJSONString());
 
-            // ===== 6) 调用失败（含网关/出站异常） =====
+            // 调用失败（含网关/出站异常）
             if (piResponse == null || piResponse.containsKey("error")) {
                 String errMsg = piResponse == null ? "SAP PI 返回为空" : piResponse.getString("error");
                 logger.error("MYSE-36 SAP PI 调用失败: " + errMsg);
                 return HttpUtil.fail("OUTBOUND_ERROR", "SAP PI 调用失败: " + errMsg).toJSONString();
             }
 
-            // ===== 6.5) SAP 业务失败（RETURNCODE=E） =====
+            // SAP 业务失败（RETURNCODE=E）
             String returnCode = piResponse.getString("RETURNCODE");
             if ("E".equalsIgnoreCase(returnCode)) {
                 String errMsg = piResponse.getString("RETURNMESSAGE");

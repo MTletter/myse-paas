@@ -2,33 +2,32 @@ package other.xsy.myse.apis.invoice;
 
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.data.model.ProformaInvoice__c;
 import com.rkhd.platform.sdk.data.model.ProformaInvoiceDetail__c;
-import static other.xsy.myse.utils.JsonValues.getSingleObject;
-import static other.xsy.myse.utils.JsonValues.getItems;
+import com.rkhd.platform.sdk.data.model.ProformaInvoice__c;
 
-import static other.xsy.myse.utils.JsonValues.trimToNull;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+import static other.xsy.myse.utils.JsonValues.asString;
+import static other.xsy.myse.utils.JsonValues.getItems;
+import static other.xsy.myse.utils.JsonValues.getSingleObject;
 import static other.xsy.myse.utils.JsonValues.parseDate;
 import static other.xsy.myse.utils.JsonValues.parseDouble;
-import static other.xsy.myse.utils.JsonValues.asString;
+import static other.xsy.myse.utils.JsonValues.trimToNull;
 
-import java.util.*;
-
-import other.xsy.myse.apis.*;
-
-/** 报文解析与实体构造；保持原接口处理顺序与异常规则。 */
 final class InvoiceMapper extends InvoiceSupport {
-    private final InvoiceService context;
+    private final InvoiceRepository repository;
 
-    InvoiceMapper(InvoiceService context) {
-        this.context = context;
+    InvoiceMapper(InvoiceRepository repository) {
+        this.repository = repository;
     }
 
     PreparedInvoice prepareInvoice(JSONObject container, RefCache cache) {
         PreparedInvoice prep = new PreparedInvoice();
         JSONObject result = prep.result;
         try {
-            // ====== 控制字段 ======
+            // 控制字段
             String actionCode = trimToNull(asString(container, "E_ACTCODE"));
             if (actionCode == null) {
                 actionCode = "A";
@@ -65,19 +64,19 @@ final class InvoiceMapper extends InvoiceSupport {
             prep.actionCode = actionCode;
             prep.invNumber = invNumber;
 
-            // ====== D=删除（阶段 C 批量执行）=====
+            // D=删除（阶段 C 批量执行）
             if ("D".equals(actionCode)) {
                 prep.isDelete = true;
-                prep.invoiceId = context.repository.findInvoiceIdByName(invNumber, cache);
+                prep.invoiceId = repository.findInvoiceIdByName(invNumber, cache);
                 return prep;
             }
 
-            // ====== A / C / U = upsert ======
+            // A / C / U = upsert
             if (!"A".equals(actionCode) && !"C".equals(actionCode) && !"U".equals(actionCode)) {
                 logger.warn("MYSE-16 未知操作码 E_ACTCODE=" + actionCode + "，按 upsert 处理");
             }
             JSONObject hdr = getSingleObject(container, "T_CABS_FAC");
-            Long existingId = context.repository.findInvoiceIdByName(invNumber, cache);
+            Long existingId = repository.findInvoiceIdByName(invNumber, cache);
             prep.isNew = (existingId == null);
             prep.invoice = buildInvoice(container, hdr, invNumber, cache, existingId);
 
@@ -128,17 +127,18 @@ final class InvoiceMapper extends InvoiceSupport {
         inv.setImp_Iva__c(parseDouble(asString(hdr, "IMP_IVA")));
 
         String deliveryNote = trimToNull(asString(hdr, "DELIVERYNOTEID"));
-        Long deliveryId = context.repository.resolveByField("delivery__c", "delivery__c", deliveryNote, cache);
+        inv.setDelivery__c(deliveryNote);
+        Long deliveryId = repository.resolveByField("delivery__c", "delivery__c", deliveryNote, cache);
         inv.setDeliveryNoteId__c(deliveryId);
         if (deliveryNote != null && deliveryId == null) {
             logger.info("MYSE-16 未找到发货单 delivery__c: delivery__c=" + deliveryNote);
         }
         String vkorg = trimToNull(asString(hdr, "VKORG"));
-        inv.setVkorg__c(vkorg == null ? null : context.repository.vkorgIdByNumber(vkorg, cache));
+        inv.setVkorg__c(vkorg == null ? null : repository.vkorgIdByNumber(vkorg, cache));
 
         String kunrg = trimToNull(asString(root, "E_KUNRG"));
         String accountCode = kunrg == null ? null : String.valueOf(Integer.parseInt(kunrg));
-        Long accountId = context.repository.resolveByField("account", "kunnr__c", accountCode, cache);
+        Long accountId = repository.resolveByField("account", "kunnr__c", accountCode, cache);
         inv.setPurchaserId__c(accountId);
         if (kunrg != null && accountId == null) {
             logger.info("MYSE-16 未找到账户 account: kunnr__c=" + kunrg);
@@ -168,7 +168,7 @@ final class InvoiceMapper extends InvoiceSupport {
                 d.setName(invNum != null ? invNum : "line" + i);
 
                 String matNo = trimToNull(asString(item, "MATNR"));
-                Long productId = context.repository.resolveByField("product", "productCode__c", matNo, cache);
+                Long productId = repository.resolveByField("product", "productCode__c", matNo, cache);
                 d.setCatalogNumber__c(productId);
                 if (productId != null) {
                     resolvedProduct++;
@@ -188,14 +188,14 @@ final class InvoiceMapper extends InvoiceSupport {
                 d.setOrder__c(orderNo == null ? null : orderNo + positionSuffix);
                 d.setAttribute("orderText__c", orderNo);
                 d.setAttribute("orderLineText__c", orderPos);
-                Long orderId = context.repository.resolveByField("order__c", "orderNumberAutoGenerate__c", orderNo, cache);
+                Long orderId = repository.resolveByField("order__c", "orderNumberAutoGenerate__c", orderNo, cache);
                 d.setOrderNumber__c(orderId);
                 if (orderId != null) {
                     resolvedOrder++;
                 } else if (orderNo != null) {
                     logger.info("MYSE-16 未找到销售订单 order__c: orderNumberAutoGenerate__c=" + orderNo + "（仅存文本）");
                 }
-                Long orderPosId = context.repository.resolveOrderPos(orderPos, orderId, cache);
+                Long orderPosId = repository.resolveOrderPos(orderPos, orderId, cache);
                 d.setOrderPos__c(orderPosId);
                 if (orderPos != null && orderPosId == null) {
                     logger.info("MYSE-16 未找到订单明细 orderDetail__c(订单id=" + orderId + ", 行号=" + orderPos + ")");
@@ -203,7 +203,7 @@ final class InvoiceMapper extends InvoiceSupport {
 
                 String shipNo = trimToNull(asString(item, "SHIPNUMBER"));
                 d.setDelivery__c(shipNo == null ? null : shipNo + positionSuffix);
-                Long deliveryId = context.repository.resolveByField("delivery__c", "delivery__c", shipNo, cache);
+                Long deliveryId = repository.resolveByField("delivery__c", "delivery__c", shipNo, cache);
                 d.setDeliveryNumber__c(deliveryId);
                 if (deliveryId != null) {
                     resolvedDelivery++;

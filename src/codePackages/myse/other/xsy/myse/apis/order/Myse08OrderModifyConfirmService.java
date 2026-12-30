@@ -1,15 +1,20 @@
 package other.xsy.myse.apis.order;
 
-import other.xsy.myse.apis.*;
-
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
+import other.xsy.myse.apis.OrderModifyApiBase;
+import other.xsy.myse.utils.ApiLog;
 import other.xsy.myse.utils.HttpUtil;
 import other.xsy.myse.utils.PiConfig;
+import other.xsy.myse.utils.SapReferenceQuery;
+import other.xsy.myse.utils.XoqlRecords;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 
 /**
  * MYSE-08 确认修改销售订单（落库 SAP）
@@ -63,28 +68,14 @@ public class Myse08OrderModifyConfirmService extends OrderModifyApiBase {
     /** 日志标识 */
     private static final String TAG = "MYSE-08";
 
-    private static String PI_URL;
-    private static String API_TOKEN;
-
     @Override
     protected String tag() {
         return TAG;
     }
 
-    /** 延迟加载 PI 配置（不在 static 块里做 SDK 查询，避免类初始化阶段类加载失败）。 */
-    private void ensureConfigLoaded() {
-        if (PI_URL == null) {
-            PiConfig.Entry c = PiConfig.get("MYSE-08");
-            if (c != null) {
-                PI_URL = c.getUrl();
-                API_TOKEN = c.getToken();
-            }
-        }
-    }
+    // 接口入口
 
-    // ===================== 接口入口 =====================
-
-    public String execute(@RestBeanParam(name = "json") String body) {
+    public String execute(String body) {
         long start = System.currentTimeMillis();
         try {
             if (body == null || body.isEmpty()) {
@@ -94,42 +85,42 @@ public class Myse08OrderModifyConfirmService extends OrderModifyApiBase {
             logger.info(TAG + " 入参: " + abbreviate(body));
 
             JSONObject req = JSON.parseObject(body);
-            ensureConfigLoaded();
+            PiConfig.Entry pi = PiConfig.get("MYSE-08");
 
-            // 1) 订单 id（必填）
+            // 订单 id（必填）
             Long orderId = toLong(req.get("id"));
             if (orderId == null) {
                 logger.warn(TAG + " 参数校验失败: 订单id(id)缺失或非法, 入参=" + abbreviate(body));
                 return HttpUtil.fail("PARAM_ERROR", "订单id(id)不能为空").toJSONString();
             }
-            if (PI_URL == null || PI_URL.trim().isEmpty()) {
+            if (pi == null || pi.getUrl().trim().isEmpty()) {
                 logger.error(TAG + " 配置缺失: systemConfig__c(MYSE-08) 未配置 PI 地址, orderId=" + orderId);
                 return HttpUtil.fail("CONFIG_ERROR", "未找到 MYSE-08 的 systemConfig 配置").toJSONString();
             }
 
-            // 2) 本次要下发的明细行（可选，去重且保持前端传入顺序）
+            // 本次要下发的明细行（可选，去重且保持前端传入顺序）
             LinkedHashSet<Long> itemIds = parseLineIds(req.get("lines"));
             logger.info(TAG + " 参数校验通过: orderId=" + orderId
                     + ", lines数=" + itemIds.size() + ", 明细id=" + abbreviate(itemIds.toString()));
 
-            // 3) 加载订单主记录（内部 XOQL，绕过 API 上下文对象级权限隔离）
+            // 加载订单主记录（内部 XOQL，绕过 API 上下文对象级权限隔离）
             JSONObject order = loadOrder(orderId);
             if (order == null) {
                 logger.warn(TAG + " 订单不存在, order__c id=" + orderId);
                 return HttpUtil.fail("ORDER_NOT_FOUND", "未找到订单 order__c id=" + orderId).toJSONString();
             }
 
-            // 4) 只加载前端指定的明细行（未修改的行不下发 SAP）
+            // 只加载前端指定的明细行（未修改的行不下发 SAP）
             List<JSONObject> details = loadOrderDetails(orderId, itemIds);
             logger.info(TAG + " 待下发明细(" + details.size() + "/" + itemIds.size() + "): " + describeDetails(details));
 
-            // 5) 封装 SAP 报文
+            // 封装 SAP 报文
             JSONObject payload = build(order, details);
-            logger.info(TAG + " SAP报文: " + abbreviate(other.xsy.myse.utils.ApiLog.summary(payload)));
+            logger.info(TAG + " SAP报文: " + abbreviate(ApiLog.summary(payload)));
             logger.debug(TAG + " SAP报文: " + abbreviate(payload.toJSONString()));
 
-            // 6) 出站调用 SAP PI
-            JSONObject piResponse = HttpUtil.post(PI_URL, payload, API_TOKEN);
+            // 出站调用 SAP PI
+            JSONObject piResponse = HttpUtil.post(pi, payload);
             if (piResponse == null) {
                 logger.error(TAG + " SAP PI 未返回响应, orderId=" + orderId + ", 下发行数=" + details.size());
                 return HttpUtil.fail("SAP_NO_RESPONSE", "SAP 未返回响应，请稍后重试").toJSONString();
@@ -147,17 +138,14 @@ public class Myse08OrderModifyConfirmService extends OrderModifyApiBase {
         }
     }
 
-    // ===================== 数据加载（内部 XOQL，系统鉴权）=====================
+    // 数据加载（内部 XOQL，系统鉴权）
 
     /** 查订单头：SAP 订单号 + 整单期望发货日期。 */
     private JSONObject loadOrder(Long orderId) {
         JSONArray recs = queryInternal(
                 "SELECT id, orderNumberAutoGenerate__c, requireDeliverydate__c FROM order__c"
                         + " WHERE id = " + orderId + " LIMIT 1");
-        if (recs != null && !recs.isEmpty()) {
-            return recs.getJSONObject(0);
-        }
-        return null;
+        return XoqlRecords.first(recs);
     }
 
     /**
@@ -173,13 +161,7 @@ public class Myse08OrderModifyConfirmService extends OrderModifyApiBase {
             logger.info(TAG + " 未传 lines，本次只改表头，不下发明细行");
             return list;
         }
-        StringBuilder in = new StringBuilder();
-        for (Long id : itemIds) {
-            if (in.length() > 0) {
-                in.append(",");
-            }
-            in.append(id);
-        }
+        String in = SapReferenceQuery.joinIds(itemIds);
         JSONArray recs = queryInternal(
                 "SELECT id, posicion__c, requestedDeliveryDate__c, customerId__c.kunnr__c kunnr"
                         + " FROM orderDetail__c WHERE order__c = " + orderId + " AND id IN (" + in + ")");
@@ -210,7 +192,7 @@ public class Myse08OrderModifyConfirmService extends OrderModifyApiBase {
         return list;
     }
 
-    // ===================== 入参解析 =====================
+    // 入参解析
 
     /**
      * 解析 lines 为明细行 id 集合（去重且保持传入顺序，下发顺序与前端一致）。

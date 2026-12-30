@@ -1,23 +1,25 @@
 package other.xsy.myse.apis.invoice;
 
-import other.xsy.myse.utils.SapBatchWrite;
-import com.rkhd.platform.sdk.data.model.ProformaInvoice__c;
 import com.rkhd.platform.sdk.data.model.ProformaInvoiceDetail__c;
+import com.rkhd.platform.sdk.data.model.ProformaInvoice__c;
 import com.rkhd.platform.sdk.model.BatchOperateResult;
 import com.rkhd.platform.sdk.model.OperateResult;
 import com.rkhd.platform.sdk.model.XObject;
 import com.rkhd.platform.sdk.service.XObjectService;
+import other.xsy.myse.utils.SapBatchWrite;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
-import other.xsy.myse.apis.*;
-
-/** 批量写入和回写；保持原接口处理顺序与异常规则。 */
 final class InvoiceWriter extends InvoiceSupport {
-    private final InvoiceService context;
+    private final InvoiceRepository repository;
 
-    InvoiceWriter(InvoiceService context) {
-        this.context = context;
+    InvoiceWriter(InvoiceRepository repository) {
+        this.repository = repository;
     }
 
     void batchUpsertMain(List<PreparedInvoice> prepared, RefCache cache) {
@@ -34,7 +36,7 @@ final class InvoiceWriter extends InvoiceSupport {
             }
         }
 
-        // ===== 批量更新 =====
+        // 批量更新
         for (int i = 0; i < updTargets.size(); i += BATCH_SIZE) {
             List<PreparedInvoice> part = updTargets.subList(i, Math.min(i + BATCH_SIZE, updTargets.size()));
             List<ProformaInvoice__c> objs = new ArrayList<>();
@@ -66,7 +68,7 @@ final class InvoiceWriter extends InvoiceSupport {
             }
         }
 
-        // ===== 批量插入 =====
+        // 批量插入
         for (int i = 0; i < insTargets.size(); i += BATCH_SIZE) {
             List<PreparedInvoice> part = insTargets.subList(i, Math.min(i + BATCH_SIZE, insTargets.size()));
             List<ProformaInvoice__c> objs = new ArrayList<>();
@@ -98,7 +100,7 @@ final class InvoiceWriter extends InvoiceSupport {
                 }
             }
         }
-        // ===== 新增结果 id 映射校验 =====
+        // 新增结果 id 映射校验
         // BatchOperateResult.getOperateResults() 按下标取 dataId，理论上与入参同序；
         // 但一旦顺序错位，明细会挂到别的发票上（静默数据错）。这里用 1 次按 name 的批量查询交叉核对。
         if (!insTargets.isEmpty()) {
@@ -109,7 +111,7 @@ final class InvoiceWriter extends InvoiceSupport {
                         names.add(p.invoice.getName());
                     }
                 }
-                Map<String, Long> idByName = context.repository.batchResolveByField("proformaInvoice__c", "name", names);
+                Map<String, Long> idByName = repository.batchResolveByField("proformaInvoice__c", "name", names);
                 for (PreparedInvoice p : insTargets) {
                     if (p.invoice == null || p.invoice.getName() == null) {
                         continue;
@@ -132,7 +134,7 @@ final class InvoiceWriter extends InvoiceSupport {
     }
 
     void batchSyncDetails(List<PreparedInvoice> prepared, RefCache cache) {
-        // ===== 1) 批量删除旧明细 =====
+        // 批量删除旧明细
         List<ProformaInvoiceDetail__c> toDelete = new ArrayList<>();
         for (PreparedInvoice p : prepared) {
             if (p.failed || p.isDelete || p.invoiceId == null) {
@@ -146,7 +148,7 @@ final class InvoiceWriter extends InvoiceSupport {
                 oldIds = (cache != null && !cache.disabled)
                         ? cache.childIdsByInvoice.get(p.invoiceId) : null;
                 if (oldIds == null) {
-                    oldIds = context.repository.queryIds("SELECT id FROM proformaInvoiceDetail__c WHERE proformaInvoiceId__c = " + p.invoiceId);
+                    oldIds = repository.queryIds("SELECT id FROM proformaInvoiceDetail__c WHERE proformaInvoiceId__c = " + p.invoiceId);
                 }
             }
             for (Long id : oldIds) {
@@ -158,7 +160,7 @@ final class InvoiceWriter extends InvoiceSupport {
         }
         int deleted = batchDeleteRecords(toDelete, "形式发票明细");
 
-        // ===== 2) 批量插入新明细 =====
+        // 批量插入新明细
         List<ProformaInvoiceDetail__c> toInsert = new ArrayList<>();
         for (PreparedInvoice p : prepared) {
             if (p.failed || p.isDelete || p.invoiceId == null) {
@@ -193,7 +195,7 @@ final class InvoiceWriter extends InvoiceSupport {
         if (deletes.isEmpty()) {
             return;
         }
-        // 1) 批量删明细
+        // 批量删明细
         List<ProformaInvoiceDetail__c> detailStubs = new ArrayList<>();
         for (PreparedInvoice p : deletes) {
             if (p.invoiceId == null) {
@@ -203,7 +205,7 @@ final class InvoiceWriter extends InvoiceSupport {
             List<Long> oldIds = (cache != null && !cache.disabled)
                     ? cache.childIdsByInvoice.get(p.invoiceId) : null;
             if (oldIds == null) {
-                oldIds = context.repository.queryIds("SELECT id FROM proformaInvoiceDetail__c WHERE proformaInvoiceId__c = " + p.invoiceId);
+                oldIds = repository.queryIds("SELECT id FROM proformaInvoiceDetail__c WHERE proformaInvoiceId__c = " + p.invoiceId);
             }
             for (Long id : oldIds) {
                 ProformaInvoiceDetail__c d = new ProformaInvoiceDetail__c();
@@ -214,7 +216,7 @@ final class InvoiceWriter extends InvoiceSupport {
         }
         batchDeleteRecords(detailStubs, "形式发票明细");
 
-        // 2) 批量删主记录
+        // 批量删主记录
         List<ProformaInvoice__c> mainStubs = new ArrayList<>();
         for (PreparedInvoice p : deletes) {
             if (p.invoiceId == null) {

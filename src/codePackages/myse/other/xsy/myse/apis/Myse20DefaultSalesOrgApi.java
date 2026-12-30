@@ -1,14 +1,16 @@
 package other.xsy.myse.apis;
 
-import com.rkhd.platform.sdk.api.annotations.*;
+import com.rkhd.platform.sdk.api.annotations.RequestMethod;
+import com.rkhd.platform.sdk.api.annotations.RestApi;
+import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
+import com.rkhd.platform.sdk.api.annotations.RestMapping;
 import other.xsy.myse.apis.customer.Myse20DefaultSalesOrgService;
+import other.xsy.myse.utils.ApiLog;
 
-/** REST 入口，处理逻辑位于 customer 子包。 */
 @RestApi(baseUrl = "/myse")
-public class Myse20DefaultSalesOrgApi extends Myse20DefaultSalesOrgService {
+public class Myse20DefaultSalesOrgApi {
     @RestMapping(value = "/customer/default-salesorg", method = RequestMethod.POST)
-    @Override
     public String execute(@RestBeanParam(name = "json") String body) {
-        return other.xsy.myse.utils.ApiLog.invoke("MYSE-20", body, () -> super.execute(body));
+        return ApiLog.invoke("MYSE-20", body, () -> new Myse20DefaultSalesOrgService().execute(body));
     }
 }

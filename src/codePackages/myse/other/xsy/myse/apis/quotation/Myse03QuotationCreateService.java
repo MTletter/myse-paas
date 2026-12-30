@@ -1,10 +1,7 @@
 package other.xsy.myse.apis.quotation;
 
-import other.xsy.myse.apis.*;
-
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
-import com.rkhd.platform.sdk.api.annotations.RestBeanParam;
 import com.rkhd.platform.sdk.data.model.MessageCenter__c;
 import com.rkhd.platform.sdk.data.model.Quote__c;
 import com.rkhd.platform.sdk.exception.CustomConfigException;
@@ -16,14 +13,14 @@ import com.rkhd.platform.sdk.service.CustomConfigService;
 import com.rkhd.platform.sdk.service.XObjectService;
 import com.rkhd.platform.sdk.service.XoqlService;
 import org.apache.commons.lang.StringUtils;
+import other.xsy.myse.apis.QuotationApiBase;
+import other.xsy.myse.utils.ApiLog;
 import other.xsy.myse.utils.HttpUtil;
 import other.xsy.myse.utils.PiConfig;
 
 import java.util.Collections;
-import java.util.Date;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 import static other.xsy.myse.utils.JsonValues.formatDateSAP;
 import static other.xsy.myse.utils.StringUtil.padKunnr;
@@ -53,56 +50,24 @@ import static other.xsy.myse.utils.StringUtil.padKunnr;
  */
 public class Myse03QuotationCreateService extends QuotationApiBase {
 
-    private static String PI_URL;
-
-    private static String API_TOKEN;
-
-    /** Schneider 选型配置器（hive）地址前缀：domain + /sc/v2.5/configurations/persisted/ ，后接 {configId}/hive */
-    private static String SCHNEIDER_URL_PREFIX;
-
-    /** Schneider 选型配置器 Bearer Token（不硬编码，取自 SystemConfig MYSE-SCHNEIDER） */
-    private static String SCHNEIDER_TOKEN;
-
-    /** 消息中心业务类型（entityType），用于写期望发货日期变更通知。 */
-    private static Long MESSAGE_CENTER_BUSI_TYPE;
+    private PiConfig.Entry schneider;
+    private Long messageCenterType;
 
     @Override
     protected String tag() {
         return "MYSE-03";
     }
 
-    /**
-     * 延迟加载配置：PI（MYSE-03）+ Schneider 选型配置器（MYSE-SCHNEIDER）。
-     * 不在 static 块里做 SDK 查询，避免类初始化阶段 SDK 上下文未就绪导致类加载失败。
-     * 任何异常均记录日志而不抛出，保证入口方法始终可用。
-     */
-    private void ensureConfigLoaded() {
-        if (PI_URL == null) {
-            PiConfig.Entry c = PiConfig.get("MYSE-03");
-            if (c != null) {
-                PI_URL = c.getUrl();
-                API_TOKEN = c.getToken();
-            }
-        }
-        if (SCHNEIDER_URL_PREFIX == null) {
-            PiConfig.Entry c = PiConfig.get("MYSE-SCHNEIDER");
-            if (c != null) {
-                SCHNEIDER_URL_PREFIX = c.getUrl();
-                SCHNEIDER_TOKEN = c.getToken();
-            }
-        }
+    private void loadNotificationType() {
         try {
-            // 获取对象实例
-            CustomConfigService instance = CustomConfigService.instance();
-            // 获取配置集,返回此配置集中的所有配置项
-            Map<String, String> configSet = instance.getConfigSet("entityType");
-            MESSAGE_CENTER_BUSI_TYPE=Long.parseLong(configSet.get("MessageCenter"));
+            Map<String, String> config = CustomConfigService.instance().getConfigSet("entityType");
+            messageCenterType = Long.parseLong(config.get("MessageCenter"));
         } catch (CustomConfigException e) {
             throw new RuntimeException(e);
         }
     }
 
-    public String execute(@RestBeanParam(name = "json") String body) {
+    public String execute(String body) {
         Long quoteId = null;
         try {
             if (body == null || body.isEmpty()) {
@@ -110,24 +75,26 @@ public class Myse03QuotationCreateService extends QuotationApiBase {
             }
 
             JSONObject requestBody = JSON.parseObject(body);
-            logger.info("MYSE-03 请求: " + other.xsy.myse.utils.ApiLog.summary(requestBody));
+            logger.info("MYSE-03 请求: " + ApiLog.summary(requestBody));
             logger.debug("MYSE-03 请求: " + requestBody.toJSONString());
 
-            ensureConfigLoaded();
+            PiConfig.Entry pi = PiConfig.get("MYSE-03");
+            schneider = PiConfig.get("MYSE-SCHNEIDER");
+            loadNotificationType();
 
             quoteId = requestBody.getLong("id");
             if (quoteId == null) {
                 return HttpUtil.fail("PARAM_ERROR", "id 不能为空").toJSONString();
             }
 
-            // 1) 查报价单主记录
+            // 查报价单主记录
             Quote__c quote = new Quote__c();
             quote.setId(quoteId);
-            quote = XObjectService.instance().get(quote,true);
+            quote = XObjectService.instance().get(quote, true);
 
-            logger.info("quote:"+quote);
+            logger.info("MYSE-03 加载报价单 quoteId=" + quoteId);
 
-            // 2) 查明细（用 XOQL 取 JSONObject，确保拿到 model.jar 可能缺少 getter 的字段如 configurationID__c / shipToAddress__c）
+            // 查明细（用 XOQL 取 JSONObject，确保拿到 model.jar 可能缺少 getter 的字段如 configurationID__c / shipToAddress__c）
             String detailSql = "SELECT id, posicion__c, catalogNumber__c, quantity__c, requestedDeliveryDate__c, "
                     + "shipToAddress__c, configurationID__c, selectionId__c, selectionXml__c, shipTo__c.kunnr__c kunnr "
                     + "FROM quoteDetail__c WHERE quoteId__c=" + quoteId;
@@ -136,44 +103,45 @@ public class Myse03QuotationCreateService extends QuotationApiBase {
             List<JSONObject> details = detailRes.getRecords() != null ? detailRes.getRecords() : Collections.emptyList();
             logger.info("MYSE-03 明细数: " + details.size());
 
-            // 3) 批量反查产品名称（catalogNumber__c → product.productName）
+            // 批量反查产品名称（catalogNumber__c → product.productName）
             Map<Long, String> productNameMap = queryProductNames(details);
 
-            // 4) 查产品销售组织 → 销售组织编码，命中 WG01/IB01 才回传 VKORG（其余留空）
+            // 查产品销售组织 → 销售组织编码，命中 WG01/IB01 才回传 VKORG（其余留空）
             String vkorg = resolveVkorg(details);
 
-            // 5) 查客户代码（purchaserId__c → account.kunnr__c），不足10位前补0（SAP CHAR10）
+            // 查客户代码（purchaserId__c → account.kunnr__c），不足10位前补0（SAP CHAR10）
             String kunnr = padKunnr(queryKunnr(quote.getPurchaserId__c()));
 
-            // 6.1) 送达方客户代码（表头 CUSTOMERID）：quote__c.shipTo__c → shipToParty__c.kunnr__c
+            // 送达方客户代码（表头 CUSTOMERID）：quote__c.shipTo__c → shipToParty__c.kunnr__c
             String shipToKunnr = queryShipToKunnr(quote.getShipTo__c());
 
-            // 7) 构建 SAP 报文并调用 PI
+            // 构建 SAP 报文并调用 PI
             JSONObject sapPayload = buildPayload(quote.getQuoteNumberAutoGenerate__c(),
                     formatDateSAP(quote.getCreatedAt()), quote.getPurchaseOrder__c(),
                     details, productNameMap, "CN", kunnr, shipToKunnr, vkorg);
-            logger.info("MYSE-03 SAP报文: " + other.xsy.myse.utils.ApiLog.summary(sapPayload));
+            logger.info("MYSE-03 SAP报文: " + ApiLog.summary(sapPayload));
             logger.debug("MYSE-03 SAP报文: " + sapPayload.toJSONString());
 
-            JSONObject piResponse = HttpUtil.post(PI_URL, sapPayload, API_TOKEN);
-
-            if (piResponse != null && piResponse.containsKey("RESP_QUOTATION")
-                    && Objects.equals(piResponse.getJSONObject("RESP_QUOTATION").getString("RETURNCODE"), "E")) {
-                String errMsg = piResponse.getJSONObject("RESP_QUOTATION").getString("RETURNMESSAGE");
-                logger.error("MYSE-03 调用失败: " + piResponse.toJSONString());
-                updateSyncStatus(quoteId, 3, errMsg);
-                return HttpUtil.fail("PI_ERROR", errMsg).toJSONString();
-            }
+            JSONObject piResponse = HttpUtil.post(pi, sapPayload);
 
             if (piResponse == null) {
-                logger.error("MYSE-03 SAP 返回为空(出站异常)");
-                updateSyncStatus(quoteId, 3, "SAP 返回为空(出站异常)");
-                return HttpUtil.fail("OUTBOUND_ERROR", "SAP 返回为空(出站异常)").toJSONString();
+                String message = "SAP 返回为空(出站异常)";
+                logger.error("MYSE-03 " + message);
+                updateSyncStatus(quoteId, 3, message);
+                return HttpUtil.fail("OUTBOUND_ERROR", message).toJSONString();
             }
 
-            String VBELN=piResponse.getJSONObject("RESP_QUOTATION").getString("VBELN");
-            logger.info("MYSE-03 成功");
-            updateSyncStatus(quoteId, 2, VBELN);
+            JSONObject response = piResponse.getJSONObject("RESP_QUOTATION");
+            if ("E".equals(response.getString("RETURNCODE"))) {
+                String message = response.getString("RETURNMESSAGE");
+                logger.error("MYSE-03 调用失败: " + piResponse.toJSONString());
+                updateSyncStatus(quoteId, 3, message);
+                return HttpUtil.fail("PI_ERROR", message).toJSONString();
+            }
+
+            String quoteNumber = response.getString("VBELN");
+            logger.info("MYSE-03 成功 quoteId=" + quoteId + " VBELN=" + quoteNumber);
+            updateSyncStatus(quoteId, 2, quoteNumber);
             return piResponse.toJSONString();
 
         } catch (Exception e) {
@@ -189,14 +157,14 @@ public class Myse03QuotationCreateService extends QuotationApiBase {
      */
     @Override
     protected String fetchSchneiderXml(String configId) {
-        if (StringUtils.isBlank(SCHNEIDER_URL_PREFIX)) {
+        if (schneider == null || StringUtils.isBlank(schneider.getUrl())) {
             logger.warn("MYSE-03 Schneider 配置缺失(SystemConfig MYSE-SCHNEIDER)，跳过配置块");
             return null;
         }
-        String url = SCHNEIDER_URL_PREFIX + configId + "/hive";
+        String url = schneider.getUrl() + configId + "/hive";
         try {
             CommonData cd = new CommonData(url, "GET", "");
-            cd.putHeader("Authorization", "Bearer " + (SCHNEIDER_TOKEN == null ? "" : SCHNEIDER_TOKEN));
+            cd.putHeader("Authorization", "Bearer " + (schneider.getToken() == null ? "" : schneider.getToken()));
             cd.putHeader("Accept", "application/xml");
             CommonHttpClient client = new CommonHttpClient();
             String xml = client.performRequest(cd);
@@ -215,55 +183,53 @@ public class Myse03QuotationCreateService extends QuotationApiBase {
      * 回写报价单同步状态：syncStatus__c（2=成功，3=失败）、syncDescription__c（接口返回信息/异常信息）。
      * 内部 try-catch，回写失败不影响主流程返回。
      */
-    private void updateSyncStatus(Long qid, Integer status, String description) {
-        if (qid == null) return;
+    private void updateSyncStatus(Long quoteId, int status, String description) {
+        if (quoteId == null) {
+            return;
+        }
         try {
-            Quote__c queryQuote = new Quote__c();
-            queryQuote.setId(qid);
-            queryQuote=XObjectService.instance().get(queryQuote, true);
+            Quote__c original = new Quote__c();
+            original.setId(quoteId);
+            original = XObjectService.instance().get(original, true);
 
-            Quote__c q = new Quote__c();
-            q.setId(qid);
-            q.setSyncStatus__c(status);
-            q.setSyncDescription__c(description == null ? "" : description);
-
-            if(status==2){
-                q.setQuoteNumberAutoGenerate__c(description);
-                q.setQuoteStatus__c(2);
-                MessageCenter__c msg=newNotification("【待确认】报价单:" + queryQuote.getQuoteNumberAutoGenerate__c() + " 待确认",
-                        "【待确认】报价单:" + queryQuote.getQuoteNumberAutoGenerate__c() + " 待确认,请尽快处理。",
-                        queryQuote.getPurchaserId__c(), queryQuote.getOwnerId(), queryQuote.getQuoteNumberAutoGenerate__c(), "quote__c");
-                logger.info("msg:"+msg);
-                OperateResult msgRes=XObjectService.instance().insert(msg,true);
-                logger.info("msgRes:"+msgRes);
-            }else{
-                q.setQuoteStatus__c(7);
+            Quote__c update = new Quote__c();
+            update.setId(quoteId);
+            update.setSyncStatus__c(status);
+            update.setSyncDescription__c(description == null ? "" : description);
+            if (status == 2) {
+                update.setQuoteNumberAutoGenerate__c(description);
+                update.setQuoteStatus__c(2);
+                sendConfirmationTodo(original);
+            } else {
+                update.setQuoteStatus__c(7);
             }
-            q.setStatusDate__c(new Date().getTime());
-            OperateResult res=XObjectService.instance().update(q);
-            logger.info("MYSE-03 同步状态已更新 quote=" + q + " status=" + res.getSuccess());
+            update.setStatusDate__c(System.currentTimeMillis());
+            OperateResult result = XObjectService.instance().update(update);
+            logger.info("MYSE-03 同步状态回写 quoteId=" + quoteId + " status=" + status
+                    + " success=" + result.getSuccess() + " err=" + result.getErrorMessage());
         } catch (Exception e) {
-            logger.error("MYSE-03 更新同步状态失败 quoteId=" + qid, e);
+            logger.error("MYSE-03 更新同步状态失败 quoteId=" + quoteId, e);
         }
     }
 
-    /** 构造一条消息中心记录。 */
-    private MessageCenter__c newNotification(String name, String content, Long accountId, Long ownerId,
-                                             String dataId, String objectKey) {
-        MessageCenter__c mc = new MessageCenter__c();
-        mc.setEntityType(MESSAGE_CENTER_BUSI_TYPE);
-        // name（标题）为必填字段，不填会导致消息记录插入失败
-        mc.setName(name);
-        mc.setAccount__c(accountId);
-        mc.setPublishTime__c(new Date().getTime());
-        mc.setContent__c(content);
-        mc.setMessageType__c(1);
-        mc.setDataId__c(dataId);
-        mc.setObjectKey__c(objectKey);
-        mc.setOwnerId(ownerId);
-        mc.setTodoType__c(2);
-        logger.info(" 消息中心通知: name=" + name + ", content=" + content
-                + ", accountId=" + accountId + ", ownerId=" + ownerId);
-        return mc;
+    /** 待确认任务使用回写前的报价单号。 */
+    private void sendConfirmationTodo(Quote__c quote) throws Exception {
+        String number = quote.getQuoteNumberAutoGenerate__c();
+        String title = "【待确认】报价单:" + number + " 待确认";
+        MessageCenter__c todo = new MessageCenter__c();
+        todo.setEntityType(messageCenterType);
+        todo.setName(title);
+        todo.setContent__c(title + ",请尽快处理。");
+        todo.setAccount__c(quote.getPurchaserId__c());
+        todo.setOwnerId(quote.getOwnerId());
+        todo.setPublishTime__c(System.currentTimeMillis());
+        todo.setMessageType__c(1);
+        todo.setTodoType__c(2);
+        todo.setDataId__c(number);
+        todo.setObjectKey__c("quote__c");
+        logger.info("MYSE-03 待确认通知 name=" + title + " accountId=" + quote.getPurchaserId__c()
+                + " ownerId=" + quote.getOwnerId());
+        OperateResult result = XObjectService.instance().insert(todo, true);
+        logger.info("MYSE-03 待确认通知写入 quoteNumber=" + number + " result=" + result);
     }
 }
